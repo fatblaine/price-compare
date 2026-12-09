@@ -1,6 +1,6 @@
 body {
 	margin: 0;
-	font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+	font-family: var(--pp-body-font, "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
 	-webkit-font-smoothing: antialiased;
 	-moz-osx-font-smoothing: grayscale;
 	background: #f4f5f7;

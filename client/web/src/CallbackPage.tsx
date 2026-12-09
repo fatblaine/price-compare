@@ -14,7 +14,7 @@ export default function CallbackPage() {
 
 	React.useEffect(() => {
 		if (!auth.isLoading && !auth.error) {
-			navigate("/", { replace: true });
+			navigate("/products", { replace: true });
 		}
 	}, [auth.isLoading, auth.error, navigate]);
 

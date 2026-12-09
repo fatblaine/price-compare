@@ -13,6 +13,9 @@ import {
 	LinearProgress,
 	IconButton,
 	InputBase,
+	Dialog,
+	DialogContent,
+	CircularProgress,
 } from "@mui/material";
 import FavoriteIcon from "@mui/icons-material/Favorite";
 import FavoriteBorderIcon from "@mui/icons-material/FavoriteBorder";
@@ -24,13 +27,14 @@ import { SHOP_OPTIONS, shopColors, shopTypeName } from "./constants/shopTypes";
 import {
 	fetchLastUpdated,
 	fetchProducts,
+	FIRST_PRODUCTS_PAGE,
 	formatUpdatedDate,
 	isStale,
+	readPrefetchedProducts,
 	type LastUpdated,
 	type ProductRow,
 } from "./api/products";
 import { useDebounce } from "./hooks/useDebounce";
-import CompareDialog from "./components/CompareDialog";
 import StoreChip from "./components/StoreChip";
 import StoreLogo from "./components/StoreLogo";
 import { fetchBestMatchesByProducts, type CompareProduct } from "./api/compare";
@@ -44,6 +48,8 @@ import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import { Tooltip } from "@mui/material";
 import SearchByDescriptionDialog from "./components/SearchByDescriptionDialog";
 import { DISPLAY_FONT, tokens } from "./theme";
+
+const CompareDialog = React.lazy(() => import("./components/CompareDialog"));
 
 function formatSize(row: ProductRow) {
 	if (row.size && row.size.trim() !== "") return row.size;
@@ -166,7 +172,7 @@ export default function ProductsPage() {
 	const [shopType, setShopType] = useState("");
 	const [paginationModel, setPaginationModel] = useState({
 		page: 0,
-		pageSize: 20,
+		pageSize: FIRST_PRODUCTS_PAGE.pageSize,
 	});
 	const [refreshTick, setRefreshTick] = useState(0);
 	const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
@@ -319,6 +325,7 @@ export default function ProductsPage() {
 
 	// Fetch when filters or pagination changes
 	useEffect(() => {
+		let active = true;
 		const doFetch = async () => {
 			try {
 				setLoading(true);
@@ -326,23 +333,29 @@ export default function ProductsPage() {
 				const pageSize = paginationModel.pageSize;
 				const shopTypeNumber =
 					shopType.trim() === "" ? undefined : Number(shopType);
-				const { items, total } = await fetchProducts({
+				const params = {
 					page,
 					pageSize,
 					name: debouncedName || undefined,
 					shopType: Number.isFinite(shopTypeNumber)
 						? (shopTypeNumber as number)
 						: undefined,
-				});
+				};
+				const canUsePrefetch = refreshTick === 0 && page === FIRST_PRODUCTS_PAGE.page &&
+					pageSize === FIRST_PRODUCTS_PAGE.pageSize && !params.name && params.shopType === undefined;
+				const prefetched = canUsePrefetch ? readPrefetchedProducts() : undefined;
+				const { items, total } = prefetched ?? await fetchProducts(params);
+				if (!active) return;
 				setRows(items);
 				setRowCount(total);
 			} catch (e) {
-				console.error(e);
+				if (active) console.error(e);
 			} finally {
-				setLoading(false);
+				if (active) setLoading(false);
 			}
 		};
-		doFetch();
+		void doFetch();
+		return () => { active = false; };
 	}, [
 		debouncedName,
 		shopType,
@@ -798,8 +811,8 @@ export default function ProductsPage() {
 							width={800}
 							height={503}
 							decoding="async"
-						// Hidden below lg; lazy keeps phones and tablets from downloading it at all.
-						loading="lazy"
+							// Hidden below lg; lazy keeps phones and tablets from downloading it at all.
+							loading="lazy"
 							sx={{
 								display: { xs: "none", lg: "block" },
 								height: 232,
@@ -1084,15 +1097,23 @@ export default function ProductsPage() {
 				</Stack>
 			</Container>
 
-			<CompareDialog
-				open={compareOpen}
-				keyword={compareKeyword}
-				sourceShop={compareSourceShop}
-				sourceProductId={compareSourceProductId}
-				sourceProduct={compareSourceProduct}
-				lastUpdated={lastUpdated}
-				onClose={() => setCompareOpen(false)}
-			/>
+			{compareKeyword && (
+				<React.Suspense fallback={
+					<Dialog open={compareOpen} onClose={() => setCompareOpen(false)} aria-label="Loading comparison">
+						<DialogContent><CircularProgress aria-label="Loading prices" /></DialogContent>
+					</Dialog>
+				}>
+					<CompareDialog
+						open={compareOpen}
+						keyword={compareKeyword}
+						sourceShop={compareSourceShop}
+						sourceProductId={compareSourceProductId}
+						sourceProduct={compareSourceProduct}
+						lastUpdated={lastUpdated}
+						onClose={() => setCompareOpen(false)}
+					/>
+				</React.Suspense>
+			)}
 			<SearchByDescriptionDialog
 				open={aiSearchOpen}
 				onClose={() => setAiSearchOpen(false)}
