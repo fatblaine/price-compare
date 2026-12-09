@@ -27,6 +27,37 @@ export interface FetchProductsResult {
 	items: ProductRow[];
 }
 
+export const FIRST_PRODUCTS_PAGE = { page: 1, pageSize: 20 };
+const PREFETCH_KEY = "price-peer:catalogue-first-page:v1";
+const PREFETCH_TTL_MS = 60_000;
+
+export function readPrefetchedProducts(): FetchProductsResult | undefined {
+	try {
+		const stored = window.sessionStorage.getItem(PREFETCH_KEY);
+		if (!stored) return;
+		const { cachedAt, result } = JSON.parse(stored);
+		const age = Date.now() - cachedAt;
+		if (age >= 0 && age < PREFETCH_TTL_MS && Array.isArray(result?.items) && result.items.length > 0 && Number.isFinite(result.total)) {
+			return result;
+		}
+	} catch {
+		// Storage may be unavailable or contain an older format.
+	}
+}
+
+export async function prefetchProducts(): Promise<void> {
+	try {
+		const storage = window.sessionStorage;
+		if (readPrefetchedProducts()) return;
+		const result = await fetchProducts(FIRST_PRODUCTS_PAGE);
+		if (result.items.length > 0) {
+			storage.setItem(PREFETCH_KEY, JSON.stringify({ cachedAt: Date.now(), result }));
+		}
+	} catch {
+		// The catalogue can load normally if the optional prefetch fails.
+	}
+}
+
 export async function fetchProducts(
 	params: FetchProductsParams,
 ): Promise<FetchProductsResult> {

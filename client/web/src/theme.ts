@@ -26,22 +26,9 @@ export const tokens = {
 	cardShadow: "0 1px 2px rgba(20,22,30,.04), 0 12px 28px rgba(20,22,30,.05)",
 } as const;
 
-export const DISPLAY_FONT = [
-	'"Plus Jakarta Sans"',
-	'"Inter"',
-	"system-ui",
-	"-apple-system",
-	"sans-serif",
-].join(",");
-
-const UI_FONT = [
-	'"Inter"',
-	"system-ui",
-	"-apple-system",
-	'"Segoe UI"',
-	"Roboto",
-	"sans-serif",
-].join(",");
+// The HTML shell defines these variables before the application mounts.
+export const DISPLAY_FONT = 'var(--pp-display-font, "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif)';
+const UI_FONT = 'var(--pp-body-font, "Inter", system-ui, -apple-system, "Segoe UI", "Roboto", sans-serif)';
 
 const theme = createTheme({
 	palette: {

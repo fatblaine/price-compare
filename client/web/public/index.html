@@ -2,42 +2,296 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <link rel="icon" type="image/svg+xml" href="%PUBLIC_URL%/price-peer-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#3b82f6" />
-    <meta name="description" content="Price Peer — compare supermarket prices" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" />
+    <meta name="theme-color" content="#f4f5f7" />
+    <meta name="description" content="Compare the same groceries at Coles and Woolworths with Price Peer." />
+    <link rel="icon" type="image/svg+xml" href="%PUBLIC_URL%/price-peer-icon.svg" />
     <link rel="apple-touch-icon" href="%PUBLIC_URL%/logo192.png" />
-    <!--
-      manifest.json provides metadata used when your web app is installed on a
-      user's mobile device or desktop. See https://developers.google.com/web/fundamentals/web-app-manifest/
-    -->
     <link rel="manifest" href="%PUBLIC_URL%/manifest.json" />
-    <!--
-      Notice the use of %PUBLIC_URL% in the tags above.
-      It will be replaced with the URL of the `public` folder during the build.
-      Only files inside the `public` folder can be referenced from the HTML.
-
-      Unlike "/favicon.ico" or "favicon.ico", "%PUBLIC_URL%/favicon.ico" will
-      work correctly both with client-side routing and a non-root public URL.
-      Learn how to configure a non-root public URL by running `npm run build`.
-    -->
-    <title>Price Peer</title>
+    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Plus+Jakarta+Sans:wght@600;700;800&amp;display=swap" />
+    <title>Price Peer | Compare Coles &amp; Woolworths prices</title>
+    <script>
+      var path = window.location.pathname;
+      if (path !== "/") document.documentElement.classList.add("app-route");
+      if (/^\/products\/?$/i.test(path)) document.documentElement.classList.add("products-route");
+    </script>
+    <style>
+      :root {
+        /* Match the catalogue tokens in src/theme.ts before React loads. */
+        --pp-body-font: "Inter", system-ui, -apple-system, "Segoe UI", "Roboto", sans-serif;
+        --pp-display-font: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+        --pp-ink: #14161b;
+        --pp-muted: #565e6e;
+        --pp-ground: #f4f5f7;
+        --pp-surface: #fff;
+        --pp-line: #e6e8ee;
+        --pp-brand: #4f46e5;
+        --pp-brand-dark: #3b32c9;
+        --pp-save: #0b7a43;
+        --pp-content-width: 1152px;
+        --pp-gutter: 24px;
+      }
+      body { margin: 0; }
+      .app-route #public-home, .app-route #catalogue-handoff { display: none; }
+      .home-entering-catalogue, .products-route { background-color: var(--pp-ground); }
+      @media (prefers-reduced-motion: no-preference) {
+        .home-entering-catalogue #public-home, .home-entering-catalogue #catalogue-handoff {
+          animation: catalogue-departure var(--pp-catalogue-exit-duration) ease-out both;
+        }
+        .products-route #root:not(:empty) { animation: catalogue-arrival 180ms ease-out; }
+        @keyframes catalogue-departure { from { opacity: 1; } to { opacity: .45; } }
+        @keyframes catalogue-arrival { from { opacity: .55; } to { opacity: 1; } }
+      }
+      #public-home {
+        box-sizing: border-box;
+        min-height: calc(100vh - 72px);
+        min-height: calc(100svh - 72px);
+        padding: 0 var(--pp-gutter) 36px;
+        color: var(--pp-ink);
+        background: var(--pp-ground);
+        font: 16px/1.5 var(--pp-body-font);
+      }
+      #public-home * { box-sizing: border-box; }
+      .home-header, .home-content { max-width: var(--pp-content-width); margin-inline: auto; }
+      .home-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 76px;
+        border-bottom: 1px solid var(--pp-line);
+      }
+      .home-brand { display: block; width: 118px; height: 44px; object-fit: contain; object-position: left; }
+      .home-content {
+        display: grid;
+        grid-template-columns: minmax(0, .90fr) minmax(0, 1.10fr);
+        grid-template-areas: "intro scene" "action scene";
+        grid-template-rows: min-content 1fr;
+        column-gap: clamp(34px, 7.4vw, 104px);
+        row-gap: 24px;
+        padding-top: clamp(32px, 7vh, 72px);
+        align-items: start;
+      }
+      .home-intro { grid-area: intro; padding-top: clamp(10px, 6vh, 62px); }
+      .home-intro h1 {
+        margin: 0 0 20px;
+        font: 800 clamp(44px, 4.45vw, 64px)/1.08 var(--pp-display-font);
+        letter-spacing: -.045em;
+      }
+      .home-intro h1 span { display: block; color: var(--pp-brand-dark); }
+      .home-intro p {
+        max-width: 32ch;
+        margin: 0;
+        color: var(--pp-muted);
+        font-size: clamp(16px, 1.6vw, 21px);
+        line-height: 1.45;
+      }
+      .home-scene { grid-area: scene; min-width: 0; }
+      .home-photo {
+        display: block;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1.85;
+        object-fit: cover;
+        border-radius: 18px;
+        background: #303c28;
+      }
+      .home-example {
+        position: relative;
+        margin: -36px 20px 0;
+        border: 1px solid var(--pp-line);
+        border-radius: 16px;
+        padding: 20px clamp(14px, 2.4vw, 30px) 12px;
+        background: var(--pp-surface);
+        box-shadow: 0 1px 2px rgba(20,22,30,.04), 0 12px 28px rgba(20,22,30,.05);
+      }
+      .home-example h2 { margin: 0; color: var(--pp-muted); font-size: 13px; font-weight: 600; }
+      .home-amount {
+        margin: 3px 0 6px;
+        color: var(--pp-save);
+        font: 800 clamp(35px, 4.3vw, 59px)/1.08 var(--pp-display-font);
+        letter-spacing: -.04em;
+      }
+      .home-context { margin: 0 0 12px; color: var(--pp-muted); font-size: 14px; }
+      .home-table { width: 100%; border-spacing: 0; text-align: left; font-size: 13px; font-variant-numeric: tabular-nums; }
+      .home-table th, .home-table td { padding: 5px 0; }
+      .home-table th:first-child { padding-right: 8px; }
+      .home-table thead { color: var(--pp-muted); font-size: 12px; }
+      .home-table tbody th { font-weight: 500; }
+      .home-table th:not(:first-child), .home-table td { text-align: right; white-space: nowrap; }
+      .home-table tbody tr:first-child > *, .home-table tfoot tr > * { border-top: 1px solid var(--pp-line); }
+      .home-table tfoot th { font-weight: 600; }
+      .home-table tfoot td { font: 800 17px/1.4 var(--pp-display-font); }
+      .home-table tfoot td:nth-child(2) { color: var(--pp-save); }
+      .home-action {
+        grid-area: action;
+        justify-self: start;
+        display: inline-flex;
+        align-items: center;
+        gap: 16px;
+        min-height: 50px;
+        padding: 10px 18px;
+        border-radius: 12px;
+        color: #fff;
+        background: var(--pp-brand);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .home-action:hover { background: var(--pp-brand-dark); }
+      .home-action span { font-size: 21px; line-height: 1; }
+      #public-home :focus-visible { outline: 3px solid var(--pp-brand); outline-offset: 3px; }
+      #catalogue-handoff {
+        min-height: 88px;
+        padding: 16px var(--pp-gutter);
+        box-sizing: border-box;
+        border-top: 1px solid var(--pp-line);
+        background: var(--pp-surface);
+        color: var(--pp-muted);
+        font: 14px/1.5 var(--pp-body-font);
+      }
+      #catalogue-handoff p { max-width: var(--pp-content-width); margin: 0 auto; }
+      @media (max-width: 800px) {
+        .home-header { min-height: 56px; }
+        .home-brand { height: 36px; width: 100px; }
+        .home-content {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-areas: "intro" "example" "action" "photo";
+          grid-template-rows: none;
+          row-gap: 14px;
+          padding-top: 24px;
+        }
+        .home-intro h1 { margin-bottom: 11px; font-size: clamp(32px, 9vw, 56px); }
+        .home-intro { padding-top: 0; }
+        .home-intro p { font-size: 15px; }
+        .home-scene { display: contents; }
+        .home-example { grid-area: example; margin: 0; padding-top: 14px; }
+        .home-photo { grid-area: photo; aspect-ratio: 2.7; border-radius: 12px; }
+      }
+      @media (max-width: 599.95px) {
+        :root { --pp-gutter: clamp(16px, 5vw, 24px); }
+        html:not(.app-route) body { background: var(--pp-ground); }
+        #public-home {
+          display: flex;
+          flex-direction: column;
+          min-height: clamp(0px, calc(100svh - 104px), 760px);
+          padding: env(safe-area-inset-top) max(var(--pp-gutter), env(safe-area-inset-right)) 20px
+            max(var(--pp-gutter), env(safe-area-inset-left));
+        }
+        .home-header, .home-content { width: 100%; max-width: 456px; }
+        .home-header { min-height: 56px; border-bottom: 0; }
+        .home-brand { width: 112px; height: 40px; }
+        .home-content {
+          flex: 1;
+          grid-template-areas: "intro" "scene" "action";
+          align-content: center;
+          row-gap: clamp(14px, 2.3svh, 22px);
+          padding-top: clamp(9px, 2.2svh, 20px);
+        }
+        .home-intro h1 { margin-bottom: 8px; font-size: clamp(34px, 10vw, 50px); line-height: 1.02; }
+        .home-intro p { max-width: none; font-size: 15px; }
+        .home-scene {
+          --example-header-height: clamp(140px, 21svh, 180px);
+          display: block;
+          position: relative;
+          isolation: isolate;
+        }
+        .home-photo {
+          position: absolute;
+          z-index: 1;
+          top: 1px;
+          right: 1px;
+          width: 56%;
+          height: var(--example-header-height);
+          aspect-ratio: auto;
+          object-position: 62% center;
+          border-radius: 0 20px 0 0;
+          opacity: .78;
+          filter: brightness(.68);
+          mask-image: linear-gradient(90deg, transparent, #000 68%);
+          pointer-events: none;
+        }
+        .home-example { overflow: hidden; border-radius: 21px; padding: 0; box-shadow: none; }
+        .home-example-head {
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          min-height: var(--example-header-height);
+          padding: 12px clamp(16px, 4.8vw, 22px);
+          background: #211b3c;
+        }
+        .home-example-head > * { position: relative; z-index: 2; }
+        .home-example h2 { color: #e2ddf2; font-size: 12px; line-height: 1.35; }
+        .home-amount {
+          margin: 7px 0 3px;
+          color: #9ff3c0;
+          font-size: clamp(48px, 14vw, 68px);
+          line-height: .98;
+          letter-spacing: -.065em;
+          font-variant-numeric: tabular-nums;
+        }
+        .home-amount span { display: block; margin-bottom: 3px; color: #fff; font: 600 13px/1.2 var(--pp-body-font); letter-spacing: 0; }
+        .home-context { margin: 0; color: #e2ddf2; font-size: 13px; line-height: 1.35; }
+        .home-table { border: 0 solid transparent; border-width: 8px clamp(12px, 4.5vw, 20px) 6px; }
+        .home-table th, .home-table td { padding-block: clamp(4px, .78svh, 7px); }
+        .home-table th:first-child { padding-right: 6px; }
+        .home-table tr > :last-child { padding-inline-start: 10px; }
+        .home-table tfoot td { font-size: clamp(15px, 4.4vw, 19px); }
+        .home-action { justify-self: stretch; justify-content: space-between; min-height: 52px; padding-inline: 18px; }
+        .home-action:active { background: var(--pp-brand-dark); }
+        #catalogue-handoff {
+          min-height: 76px;
+          padding: 12px var(--pp-gutter) max(18px, env(safe-area-inset-bottom));
+          background: var(--pp-ground);
+          text-align: center;
+          font-size: 13px;
+        }
+      }
+      @media (max-width: 599.95px) and (max-height: 620px) {
+        #public-home { padding-bottom: 8px; }
+        .home-header { min-height: 50px; }
+        .home-content { padding-top: 8px; row-gap: 12px; }
+        .home-table { border-bottom-width: 3px; }
+        #catalogue-handoff { padding-top: 8px; }
+      }
+    </style>
   </head>
   <body>
-    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="public-home">
+      <header class="home-header">
+        <img class="home-brand" src="%PUBLIC_URL%/price-peer-logo-horizontal.svg" alt="Price Peer" width="118" height="44" />
+      </header>
+      <section class="home-content" aria-labelledby="home-title">
+        <div class="home-intro">
+          <h1 id="home-title">Same basket. <span>Spend less.</span></h1>
+          <p>Compare Coles and Woolworths prices.</p>
+        </div>
+        <div class="home-scene">
+          <img class="home-photo"
+            src="%PUBLIC_URL%/example-basket-640.webp"
+            srcset="%PUBLIC_URL%/example-basket-640.webp 640w, %PUBLIC_URL%/example-basket-1200.webp 1200w"
+            sizes="(max-width: 599px) min(51vw, 256px), (max-width: 800px) 90vw, 560px"
+            width="1200" height="649" alt="" decoding="async" loading="lazy" />
+          <section class="home-example" aria-labelledby="home-example-title">
+            <div class="home-example-head">
+              <h2 id="home-example-title">Example basket · illustrative prices</h2>
+              <p class="home-amount"><span>Save</span> A$7.20</p>
+              <p class="home-context">At Woolworths vs Coles</p>
+            </div>
+            <table class="home-table" aria-label="Illustrative prices in Australian dollars">
+              <thead><tr><th scope="col">Item (1 each)</th><th scope="col">Woolworths</th><th scope="col">Coles</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Olive oil, 1 L</th><td>$18.00</td><td>$23.00</td></tr>
+                <tr><th scope="row">Coffee, 250 g</th><td>$12.00</td><td>$13.80</td></tr>
+                <tr><th scope="row">Cheddar, 250 g</th><td>$5.60</td><td>$6.00</td></tr>
+              </tbody>
+              <tfoot><tr><th scope="row">Basket total</th><td>A$35.60</td><td>A$42.80</td></tr></tfoot>
+            </table>
+          </section>
+        </div>
+        <a class="home-action" href="/products">Browse live prices <span aria-hidden="true">→</span></a>
+      </section>
+    </div>
+    <footer id="catalogue-handoff"><p><span aria-hidden="true">↓</span> Scroll to browse as a guest</p></footer>
     <div id="root"></div>
-    <!--
-      This HTML file is a template.
-      If you open it directly in the browser, you will see an empty page.
-
-      You can add webfonts, meta tags, or analytics to this file.
-      The build step will place the bundled scripts into the <body> tag.
-
-      To begin the development, run `npm start` or `yarn start`.
-      To create a production bundle, use `npm run build` or `yarn build`.
-    -->
+    <noscript>Enable JavaScript to browse live prices.</noscript>
   </body>
 </html>

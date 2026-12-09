@@ -33,14 +33,15 @@ import CallbackPage from "./CallbackPage";
 import { clearGuestSession, getStoredGuest, setGuestSession } from "./api/auth";
 import { buildCognitoLogoutUrl } from "./auth/oidcConfig";
 import { fetchAdminWhoAmI } from "./api/admin";
-import MyReceiptsPage from "./MyReceiptsPage";
-import MyFavoritesPage from "./MyFavoritesPage";
-import AdminJobsPage from "./AdminJobsPage";
 import { tokens } from "./theme";
 import StorefrontIcon from "@mui/icons-material/Storefront";
 import ReceiptLongIcon from "@mui/icons-material/ReceiptLong";
 import FavoriteIcon from "@mui/icons-material/Favorite";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
+
+const MyReceiptsPage = React.lazy(() => import("./MyReceiptsPage"));
+const MyFavoritesPage = React.lazy(() => import("./MyFavoritesPage"));
+const AdminJobsPage = React.lazy(() => import("./AdminJobsPage"));
 
 /** Height of the phone bottom navigation bar (MUI BottomNavigation default). */
 const BOTTOM_NAV_HEIGHT = 56;
@@ -58,11 +59,11 @@ function App() {
 
 	const isAuthenticated = auth.isAuthenticated;
 	const userEmail = auth.user?.profile?.email as string | undefined;
-	const isGuest = guestMode && !isAuthenticated;
+	const productPath = /^\/products\/?$/i.test(location.pathname);
+	const isGuest = !isAuthenticated && (guestMode || productPath);
 	const showTabs = isAuthenticated || isGuest;
 	// The products page lays out its own full-width header band and containers (BTS-161).
-	const fullBleedPage =
-		showTabs && location.pathname.toLowerCase().startsWith("/products");
+	const fullBleedPage = productPath;
 
 	// Keep axios Authorization header in sync with the OIDC id_token
 	React.useEffect(() => {
@@ -109,10 +110,6 @@ function App() {
 	const adminPath = location.pathname.startsWith("/admin/")
 		? location.pathname
 		: adminDefaultPath;
-	const tabToPath = (
-		tab: "products" | "receipts" | "favorites" | "admin",
-	) => (tab === "admin" ? adminDefaultPath : `/${tab}`);
-
 	const handleLogout = async () => {
 		clearGuestSession();
 		setGuestMode(false);
@@ -182,8 +179,11 @@ function App() {
 
 		return (
 			<Routes>
-				<Route path="/" element={<Navigate to="/products" replace />} />
 				<Route path="/callback" element={<CallbackPage />} />
+				<Route
+					path="/login"
+					element={isAuthenticated ? <Navigate to="/products" replace /> : <LoginPage onGuestLogin={handleGuestLogin} />}
+				/>
 				<Route path="/products" element={<ProductsPage />} />
 				<Route
 					path="/receipts"
@@ -249,11 +249,11 @@ function App() {
 						<Box
 							component="h1"
 							sx={{
+								display: "flex",
 								order: 1,
 								flexGrow: 1,
 								m: 0,
 								minWidth: 0,
-								display: "flex",
 								justifyContent: "flex-start",
 							}}
 						>
@@ -273,7 +273,7 @@ function App() {
 								scrollButtons={false}
 								allowScrollButtonsMobile
 								sx={{
-									// Phones use the bottom navigation bar instead.
+									// Phones use the bottom navigation bar.
 									display: { xs: "none", sm: "flex" },
 									order: { xs: 3, md: 2 },
 									ml: { xs: 0, md: 2 },
@@ -289,10 +289,10 @@ function App() {
 									"& .MuiTab-root": {
 										minWidth: "auto",
 										minHeight: 40,
-										px: 1.5,
+										px: { xs: 1, sm: 1.5 },
 										my: 0.5,
 										borderRadius: "9px",
-										fontSize: 14,
+										fontSize: { xs: 12, sm: 14 },
 										fontWeight: 600,
 										color: tokens.ink2,
 									},
@@ -320,7 +320,7 @@ function App() {
 								alignItems: "center",
 								justifyContent: "flex-end",
 								flexShrink: 0,
-								gap: 1,
+								gap: { xs: 0.75, sm: 1 },
 								ml: { md: 2 },
 							}}
 						>
@@ -345,7 +345,8 @@ function App() {
 								<Typography
 									variant="body2"
 									sx={{
-										display: { xs: "none", sm: "block" },
+										fontSize: { xs: 12, sm: 14 },
+										whiteSpace: "nowrap",
 										fontWeight: 500,
 										color: "text.secondary",
 									}}
@@ -393,7 +394,15 @@ function App() {
 						: { xs: 2, md: 3 },
 				}}
 			>
-				{renderMainContent()}
+				<React.Suspense
+					fallback={
+						<Box sx={{ display: "flex", justifyContent: "center", py: 8 }}>
+							<CircularProgress aria-label="Loading page" />
+						</Box>
+					}
+				>
+					{renderMainContent()}
+				</React.Suspense>
 			</Container>
 
 			{showTabs && (
