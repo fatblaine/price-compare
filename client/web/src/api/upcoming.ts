@@ -25,6 +25,7 @@ export interface UpcomingSpecial {
 	/** yyyy-MM-dd, Sydney date the price starts. */
 	validFrom: string;
 	validTo: string;
+	observedAt?: string | null;
 }
 
 function normalize(raw: any): UpcomingSpecial | null {
@@ -45,12 +46,14 @@ function normalize(raw: any): UpcomingSpecial | null {
 			read<string | null>(raw, "unitPriceText", "UnitPriceText") ?? null,
 		validFrom,
 		validTo: read<string>(raw, "validTo", "ValidTo") ?? validFrom,
+		observedAt: read<string>(raw, "observedAt", "ObservedAt") ?? null,
 	};
 }
 
 /** Next-week prices for the given products; ids without one map to null. */
 export async function fetchUpcomingByProducts(
 	productIds: string[],
+	forBasket = false,
 ): Promise<Record<string, UpcomingSpecial | null>> {
 	const ids = Array.from(new Set(productIds.filter(Boolean)));
 	const out: Record<string, UpcomingSpecial | null> = {};
@@ -62,7 +65,9 @@ export async function fetchUpcomingByProducts(
 		batches.push(ids.slice(i, i + MAX_BATCH));
 
 	const responses = await Promise.all(
-		batches.map((batch) => axios.post(url, { productIds: batch })),
+		batches.map((batch) =>
+			axios.post(url, forBasket ? { productIds: batch, forBasket: true } : { productIds: batch }),
+		),
 	);
 	responses.forEach((res, i) => {
 		const results =

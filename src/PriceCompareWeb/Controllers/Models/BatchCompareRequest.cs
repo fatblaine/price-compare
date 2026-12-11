@@ -12,5 +12,7 @@ namespace PriceCompareWeb.Controllers.Models
 
         /// <summary>Candidates considered per source product before picking the best same_product match.</summary>
         public int TopN { get; set; } = 10;
+
+        public bool ForBasket { get; set; }
     }
 }

@@ -138,6 +138,25 @@ namespace PriceCompareTests
         }
 
         [Fact]
+        public void MemberOffer_KeepsEligibilityFromSaleDescription()
+        {
+            const string html = """
+                <a class="sf-item" data-itemid="10">
+                  <h4 class="sf-item-heading">Coffee 500g</h4>
+                  <div class="sf-price-options"><span class="sf-nowprice">
+                    <span class="sf-saleoptiondesc">Member price</span>
+                    <span class="sf-pricedisplay">$5.00</span>
+                    <span class="sf-optionsuffix">each</span>
+                  </span></div>
+                </a>
+                """;
+
+            var item = SaleFinderParser.ParseItems(html, out _).Single();
+
+            item.PromoText.Should().Be("Member price");
+        }
+
+        [Fact]
         public void ItemWithoutPrice_IsSkipped()
         {
             const string html = @"<a class=""sf-item"" data-itemid=""9""><h4 class=""sf-item-heading"">15% off gift cards</h4>

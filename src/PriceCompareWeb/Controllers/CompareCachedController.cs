@@ -14,16 +14,18 @@ namespace PriceCompareWeb.Controllers
 {
     [ApiController]
     [Route("api/compare-cached")]
-    public class CompareCachedController : ControllerBase
+    public partial class CompareCachedController : ControllerBase
     {
         private const int MaxBatchSize = 50;
         private const string MatchTypeSameProduct = "same_product";
 
         private readonly AppDbContext _dbContext;
+        private readonly TimeProvider _timeProvider;
 
-        public CompareCachedController(AppDbContext dbContext)
+        public CompareCachedController(AppDbContext dbContext, TimeProvider? timeProvider = null)
         {
             _dbContext = dbContext;
+            _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
         /// <summary>
@@ -289,6 +291,11 @@ namespace PriceCompareWeb.Controllers
             }
 
             var topN = NormaliseTopN(request!.TopN);
+            if (request.ForBasket)
+            {
+                return Ok(new { results = await LoadBasketPricesAsync(sourceIds, topN) });
+            }
+
             var candidatesBySource = await LoadCandidatesAsync(sourceIds, topN);
 
             var results = new Dictionary<string, ProductMatchCandidate?>(sourceIds.Count);
@@ -317,36 +324,7 @@ namespace PriceCompareWeb.Controllers
         private async Task<Dictionary<Guid, List<ProductMatchCandidate>>> LoadCandidatesAsync(
             IReadOnlyCollection<Guid> sourceIds, int topN)
         {
-            // (sourceProductId, match, reversed) — reversed means the source product is the match target.
-            var matchesBySource = new Dictionary<Guid, List<(ProductMatch Match, bool Reversed)>>();
-
-            var forward = await _dbContext.ProductMatches
-                .AsNoTracking()
-                .Where(m => sourceIds.Contains(m.SourceProductId))
-                .ToListAsync();
-
-            foreach (var group in forward.GroupBy(m => m.SourceProductId))
-            {
-                matchesBySource[group.Key] = OrderAndTake(group, topN)
-                    .Select(m => (m, false))
-                    .ToList();
-            }
-
-            var missing = sourceIds.Where(id => !matchesBySource.ContainsKey(id)).ToList();
-            if (missing.Count > 0)
-            {
-                var reverse = await _dbContext.ProductMatches
-                    .AsNoTracking()
-                    .Where(m => missing.Contains(m.TargetProductId))
-                    .ToListAsync();
-
-                foreach (var group in reverse.GroupBy(m => m.TargetProductId))
-                {
-                    matchesBySource[group.Key] = OrderAndTake(group, topN)
-                        .Select(m => (m, true))
-                        .ToList();
-                }
-            }
+            var matchesBySource = await LoadRankedMatchesAsync(sourceIds, topN);
 
             var targetIds = matchesBySource.Values
                 .SelectMany(list => list.Select(x => x.Reversed ? x.Match.SourceProductId : x.Match.TargetProductId))
@@ -398,6 +376,40 @@ namespace PriceCompareWeb.Controllers
             }
 
             return output;
+        }
+
+        private async Task<Dictionary<Guid, List<(ProductMatch Match, bool Reversed)>>> LoadRankedMatchesAsync(
+            IReadOnlyCollection<Guid> sourceIds, int topN, bool forBasket = false)
+        {
+            var query = _dbContext.ProductMatches.AsNoTracking();
+            if (forBasket)
+            {
+                query = query.Where(m => m.MatchType == MatchTypeSameProduct);
+            }
+
+            var forward = await query.Where(m => sourceIds.Contains(m.SourceProductId)).ToListAsync();
+            var ranked = forward.GroupBy(m => m.SourceProductId).ToDictionary(
+                group => group.Key,
+                group => OrderAndTake(group, topN).Select(m => (Match: m, Reversed: false)).ToList());
+
+            // Basket candidates can be unusable after checking specification or price freshness.
+            var reverseIds = forBasket ? sourceIds : sourceIds.Where(id => !ranked.ContainsKey(id)).ToList();
+            if (reverseIds.Count > 0)
+            {
+                var reverse = await query.Where(m => reverseIds.Contains(m.TargetProductId)).ToListAsync();
+                foreach (var group in reverse.GroupBy(m => m.TargetProductId))
+                {
+                    if (!ranked.TryGetValue(group.Key, out var matches))
+                    {
+                        matches = new List<(ProductMatch Match, bool Reversed)>();
+                        ranked.Add(group.Key, matches);
+                    }
+
+                    matches.AddRange(OrderAndTake(group, topN).Select(m => (m, true)));
+                }
+            }
+
+            return ranked;
         }
 
         private static IEnumerable<ProductMatch> OrderAndTake(IEnumerable<ProductMatch> matches, int topN) =>
