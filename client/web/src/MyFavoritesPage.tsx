@@ -26,6 +26,7 @@ import {
 import { fetchUpcomingByProducts, type UpcomingSpecial } from "./api/upcoming";
 import { favoriteUpcomingParts } from "./utils/waitAdvice";
 import ConfirmSheet from "./components/ConfirmSheet";
+import FavoriteBasket from "./components/FavoriteBasket";
 import { DISPLAY_FONT, tokens } from "./theme";
 
 type Filter = "all" | "specials" | "off";
@@ -303,6 +304,8 @@ export default function MyFavoritesPage() {
 				</Box>
 				{!isXs && rows.length > 0 && filterChips}
 			</Box>
+
+			{!loading && !loadError && items.length > 0 && <FavoriteBasket items={items} />}
 
 			{specialCount > 0 && (
 				<Box

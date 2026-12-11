@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
+using PriceCompareCore.Utils;
 
 namespace PriceCompareCore.Services.Catalogue
 {
@@ -224,6 +225,10 @@ namespace PriceCompareCore.Services.Catalogue
                 promo.Add($"{saleDesc} ${display.Value.ToString("0.00", CultureInfo.InvariantCulture)}");
                 price = Math.Round(display.Value / qty, 2, MidpointRounding.AwayFromZero);
                 unit = "multibuy";
+            }
+            else if (BasketPriceRules.HasConditions(saleDesc))
+            {
+                promo.Add(saleDesc);
             }
 
             decimal? was = null;

@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PriceCompareData.Data;
 using PriceCompareData.Entities.Catalogue;
+using PriceCompareData.Entities.Compare;
 using PriceCompareWeb.Controllers;
 using PriceCompareWeb.Controllers.Models;
 
@@ -57,6 +58,62 @@ namespace PriceCompareTests
             var ok = result.Should().BeOfType<OkObjectResult>().Subject;
             var prop = ok.Value!.GetType().GetProperty("results")!;
             return (Dictionary<string, UpcomingSpecialDto?>)prop.GetValue(ok.Value)!;
+        }
+
+        [Fact]
+        public async Task BasketFiltersCatalogueConditionsAndVerifiesExactSkuBeforeChoosingPrice()
+        {
+            using var db = CreateDb();
+            var product = new Product { Name = "Verified Milk", ShopType = 1, Stockcode = "known", LastSeenAt = DateTime.UtcNow };
+            db.Products.Add(product);
+            var observedAt = new DateTime(2026, 11, 16, 6, 0, 0, DateTimeKind.Utc);
+
+            void AddOffer(string itemId, string? unit, decimal price, string sku = "known", string? promo = null, int days = 0)
+            {
+                var starts = NextWednesday.AddDays(days);
+                db.CatalogueSpecials.Add(new CatalogueSpecial
+                {
+                    ShopType = 1,
+                    SaleId = 123,
+                    ItemId = itemId,
+                    Name = product.Name,
+                    Region = "The configured feed",
+                    Price = price,
+                    PriceUnit = unit,
+                    PromoText = promo,
+                    ValidFrom = starts,
+                    ValidTo = starts.AddDays(itemId == "invalid-dates" ? -1 : 2),
+                    ScrapedAt = observedAt,
+                });
+                db.CatalogueSpecialSkus.Add(new CatalogueSpecialSku
+                {
+                    ShopType = 1,
+                    SaleId = 123,
+                    ItemId = itemId,
+                    Sku = sku,
+                    ProductId = product.ProductId,
+                });
+            }
+
+            AddOffer("one", "each", 4.80m);
+            AddOffer("two", "pk", 4.20m, days: 1);
+            AddOffer("wrong-sku", "each", 0.01m, sku: "other");
+            AddOffer("members", "each", 1.00m, promo: "Member price");
+            AddOffer("bulk", "multibuy", 2.00m);
+            AddOffer("weight", "kg", 3.00m);
+            AddOffer("unknown-unit", null, 3.10m);
+            AddOffer("invalid-dates", "each", 3.20m);
+            AddOffer("later-week", "each", 3.30m, days: 7);
+            await db.SaveChangesAsync();
+            var controller = new UpcomingSpecialsController(db, Config(), () => Tuesday);
+
+            var basket = Results(await controller.ByProducts(new UpcomingSpecialsRequest { ProductIds = { product.ProductId }, ForBasket = true }));
+            var legacy = Results(await controller.ByProducts(new UpcomingSpecialsRequest { ProductIds = { product.ProductId } }));
+
+            basket[product.ProductId.ToString()]!.Price.Should().Be(4.20m);
+            basket[product.ProductId.ToString()]!.ObservedAt.Should().Be(observedAt);
+            legacy[product.ProductId.ToString()]!.Price.Should().Be(0.01m);
+            legacy[product.ProductId.ToString()]!.ObservedAt.Should().BeNull();
         }
 
         [Fact]

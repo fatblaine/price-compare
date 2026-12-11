@@ -7,5 +7,7 @@ namespace PriceCompareWeb.Controllers.Models
     public class UpcomingSpecialsRequest
     {
         public List<Guid> ProductIds { get; set; } = new List<Guid>();
+
+        public bool ForBasket { get; set; }
     }
 }
