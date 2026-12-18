@@ -86,7 +86,7 @@ namespace PriceCompareCore.Services
 
                 var baseMatches = db.ProductMatches.AsNoTracking()
                     .Where(m => m.SourceShopType == request.SourceShop && m.TargetShopType == request.TargetShop)
-                    .Where(m => m.Method == null || m.Method != ManualMethod);
+                    .Where(m => !m.IsConfirmed && m.Method != ManualMethod && m.Method != ProductMatchingService.RulesMethod);
 
                 if (!request.Force)
                 {
@@ -159,7 +159,7 @@ namespace PriceCompareCore.Services
                             var matchRowsQuery = db.ProductMatches.AsNoTracking()
                                 .Where(m => m.SourceProductId == sourceId)
                                 .Where(m => m.SourceShopType == request.SourceShop && m.TargetShopType == request.TargetShop)
-                                .Where(m => m.Method == null || m.Method != ManualMethod)
+                                .Where(m => !m.IsConfirmed && m.Method != ManualMethod && m.Method != ProductMatchingService.RulesMethod)
                                 .Where(m => m.Score >= MinScore && m.Score < MaxScore)
                                 .OrderByDescending(m => m.Score)
                                 .ThenByDescending(m => m.UpdatedAt)
@@ -201,26 +201,18 @@ namespace PriceCompareCore.Services
                             var decision = await llm.VerifyAsync(source, candidates);
 
                             var bestMatchId = matchRows[0].Id;
-                            var best = await db.ProductMatches.FirstOrDefaultAsync(m => m.Id == bestMatchId);
-
-                            if (best != null && best.Method != ManualMethod)
-                            {
-                                if (decision == "same_product")
-                                {
-                                    best.Score = SameProductScore;
-                                    best.MatchType = "same_product";
-                                    job.Matched++;
-                                }
-                                else if (decision == "comparable")
-                                {
-                                    best.MatchType = "comparable";
-                                    job.Comparable++;
-                                }
-
-                                // Mark reviewed even when decision is no/uncertain.
-                                best.Method = LlmMethod;
-                                best.UpdatedAt = DateTime.UtcNow;
-                            }
+                            var reviewedAt = DateTime.UtcNow;
+                            var updated = await db.ProductMatches
+                                .Where(match => match.Id == bestMatchId && !match.IsConfirmed && match.Method != ManualMethod &&
+                                    match.Method != ProductMatchingService.RulesMethod)
+                                .ExecuteUpdateAsync(setters => setters
+                                    .SetProperty(match => match.Score, match => decision == "same_product" ? SameProductScore : match.Score)
+                                    .SetProperty(match => match.MatchType, match => decision == "same_product" || decision == "comparable"
+                                        ? decision : match.MatchType)
+                                    .SetProperty(match => match.Method, LlmMethod)
+                                    .SetProperty(match => match.UpdatedAt, reviewedAt));
+                            if (updated > 0 && decision == "same_product") job.Matched++;
+                            if (updated > 0 && decision == "comparable") job.Comparable++;
 
                             job.Processed++;
                             processed++;
@@ -258,6 +250,7 @@ namespace PriceCompareCore.Services
 
             // Reviews may promote matches to same_product even if the job failed part-way.
             await CrossShopMatchFlags.RefreshAllAsync(db, _logger);
+            if (job.Processed > 0) await CatalogueSavingsRefresh.RequestAsync(db, _logger);
         }
     }
 }

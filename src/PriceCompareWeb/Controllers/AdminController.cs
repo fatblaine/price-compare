@@ -220,7 +220,7 @@ public class AdminController : ControllerBase
     }
 
     /// <summary>
-    /// BTS-163: fetch one shop's next-week catalogue now (0 Coles, 1 Woolworths) and return the counts.
+    /// Fetch the next weekly catalogue by default, or the active weekly catalogue with period=current.
     /// Takes 1–3 minutes (one detail request per item), longer than API Gateway allows, so use it on a
     /// local backend; production runs the price-catalogue Lambda on its schedule.
     /// </summary>
@@ -228,15 +228,30 @@ public class AdminController : ControllerBase
     public async Task<IActionResult> FetchCatalogue(
         [FromQuery] int shop,
         [FromServices] ICatalogueFetchService catalogueFetchService,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] string period = "next")
     {
         if (shop is not (0 or 1))
         {
             return BadRequest("shop must be 0 (Coles) or 1 (Woolworths).");
         }
 
-        var result = await catalogueFetchService.RunAsync(shop, failIfNotPublished: false, ct);
-        return Ok(result);
+        return period?.Trim().ToLowerInvariant() switch
+        {
+            "next" => Ok(await catalogueFetchService.RunAsync(shop, failIfNotPublished: false, ct)),
+            "current" => Ok(await catalogueFetchService.RunCurrentAsync(shop, ct)),
+            _ => BadRequest("period must be next or current."),
+        };
+    }
+
+    [HttpPost("catalogue/savings/refresh")]
+    public async Task<IActionResult> RefreshCatalogueSavings([FromServices] CatalogueSavingsPublisher publisher,
+        [FromServices] ILogger<AdminController> logger, [FromQuery] bool preview = false, CancellationToken ct = default)
+    {
+        if (preview) return Ok(await publisher.PreviewAsync(ct));
+
+        await CatalogueSavingsRefresh.RequestAsync(_db, logger, ct);
+        return Ok(await publisher.RefreshAsync(ct));
     }
 
     /// <summary>BTS-163: latest stored catalogue per shop with item and match counts.</summary>

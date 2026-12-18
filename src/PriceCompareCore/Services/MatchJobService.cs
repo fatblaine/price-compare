@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,8 +16,6 @@ namespace PriceCompareCore.Services
     // Runs batch match jobs and stores results into productmatch table.
     public class MatchJobService : IMatchJobService
     {
-        private const decimal SameProductScore = 0.90m;
-
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly ILogger<MatchJobService> _logger;
 
@@ -122,7 +121,8 @@ namespace PriceCompareCore.Services
                 if (mode == "incremental" && since == null)
                 {
                     // Default incremental window: last 7 days.
-                    since = DateTime.UtcNow.AddDays(-7);
+                    since = job.CreatedAt.AddDays(-7);
+                    job.Since = since;
                 }
 
                 // Base query for source products.
@@ -173,7 +173,13 @@ namespace PriceCompareCore.Services
 
                 // Process in pages to avoid loading too many rows at once.
                 const int pageSize = 200;
-                var processed = 0;
+                var catalogueAsOf = DateTime.UtcNow;
+                var targetUpdatedAt = await db.Products.Where(product => product.ShopType == request.TargetShop)
+                    .MaxAsync(product => (DateTime?)product.LastSeenAt);
+                if (targetUpdatedAt is null && totalCount > 0)
+                {
+                    throw new InvalidOperationException("The target shop has no products to match.");
+                }
 
                 for (var page = 0; ; page++)
                 {
@@ -187,91 +193,71 @@ namespace PriceCompareCore.Services
                         break;
                     }
 
-                    // Pre-load latest match per source product for the whole page in one query
                     var batchSourceIds = batch.Select(s => s.ProductId).ToList();
-                    var latestMatchBySource = new Dictionary<Guid, ProductMatch>();
-                    if (!request.Force)
-                    {
-                        var batchMatches = await db.ProductMatches.AsNoTracking()
-                            .Where(m => batchSourceIds.Contains(m.SourceProductId))
-                            .ToListAsync();
-                        latestMatchBySource = batchMatches
-                            .GroupBy(m => m.SourceProductId)
-                            .ToDictionary(g => g.Key, g => g.OrderByDescending(m => m.UpdatedAt).First());
-                    }
+                    var freshMatches = request.Force || request.UseLlm ? [] : await db.ProductMatches.AsNoTracking()
+                        .Where(match => batchSourceIds.Contains(match.SourceProductId) &&
+                            match.TargetShopType == request.TargetShop && match.Method == ProductMatchingService.RulesMethod &&
+                            match.UpdatedAt >= targetUpdatedAt)
+                        .Select(match => new { match.SourceProductId, match.MatchType, match.UpdatedAt })
+                        .ToListAsync();
+                    var freshBySource = freshMatches.ToLookup(match => match.SourceProductId);
 
+                    var writes = new List<ProductMatch>();
+                    var completeSources = new List<Guid>();
                     foreach (var source in batch)
                     {
-                        try
+                        var freshTypes = freshBySource[source.ProductId].Where(match => match.UpdatedAt >= source.LastSeenAt)
+                            .Select(match => match.MatchType).ToHashSet();
+                        if (freshTypes.Contains("same_product") && freshTypes.Contains("comparable"))
                         {
-                            // Skip if we already have a fresh, high-confidence match.
-                            if (!request.Force && HasFreshMatch(latestMatchBySource, source))
+                            continue;
+                        }
+
+                        var candidates = await matcher.MatchCandidatesAsync(source, request.TargetShop, request.TopN);
+                        var hasSame = candidates.Any(candidate => candidate.MatchType == "same_product");
+                        if (request.UseLlm && !hasSame && candidates.Count > 0)
+                        {
+                            var decision = await llm.VerifyAsync(source, [candidates[0].Target]);
+                            switch (decision)
                             {
-                                job.Processed++;
-                                processed++;
-                                continue;
-                            }
-
-                            var candidates = await matcher.MatchCandidatesAsync(source.ProductId, request.TopN);
-                            if (candidates.Count > 0)
-                            {
-                                var best = candidates.OrderByDescending(c => c.Score).First();
-
-                                if (request.UseLlm && best.Score >= 0.50m && best.Score < SameProductScore)
-                                {
-                                    var decision = await llm.VerifyAsync(
-                                        source,
-                                        candidates.Select(c => c.Target).ToList());
-
-									if (decision == "same_product" || decision == "comparable")
-									{
-										// Promote score only for same_product to avoid lowering comparable matches.
-										if (decision == "same_product")
-										{
-											best.Score = 0.95m;
-										}
-										best.MatchType = decision;
-									}
-                                    else
-                                    {
-                                        // LLM rejected the match; skip writing.
-                                        job.Processed++;
-                                        processed++;
-                                        continue;
-                                    }
-                                }
-
-                                // Write topN candidates into productmatch.
-                                await ApplyCandidatesAsync(db, source, candidates);
-
-                                // Update job counters.
-                                var hasSame = candidates.Any(c => c.MatchType == "same_product" || c.Score >= SameProductScore);
-                                var hasComparable = candidates.Any(c => c.MatchType == "comparable");
-
-                                if (hasSame) job.Matched++;
-                                else if (hasComparable) job.Comparable++;
-                            }
-
-                            job.Processed++;
-                            processed++;
-
-                            // Save in batches to reduce DB writes.
-                            if (processed % 25 == 0)
-                            {
-                                job.UpdatedAt = DateTime.UtcNow;
-                                await db.SaveChangesAsync();
+                                case "no":
+                                    candidates = candidates.Skip(1).ToArray();
+                                    break;
+                                case "comparable":
+                                case "same_product":
+                                    break;
+                                default:
+                                    // An unavailable or inconclusive review leaves the prior results published.
+                                    job.Failed++;
+                                    continue;
                             }
                         }
-                        catch (Exception exItem)
+
+                        completeSources.Add(source.ProductId);
+                        writes.AddRange(candidates.Select(candidate => new ProductMatch
                         {
-                            job.Failed++;
-                            _logger.LogWarning(exItem, "Match job item failed source={SourceId}", source.ProductId);
-                        }
+                            Id = Guid.NewGuid(),
+                            SourceProductId = source.ProductId,
+                            TargetProductId = candidate.Target.ProductId,
+                            Score = candidate.Score,
+                            MatchType = candidate.MatchType,
+                            SourceShopType = request.SourceShop,
+                            TargetShopType = request.TargetShop
+                        }));
+
+                        if (hasSame) job.Matched++;
+                        else if (candidates.Count > 0) job.Comparable++;
                     }
 
-                    // Save after each page.
+                    await using var transaction = await db.Database.BeginTransactionAsync();
+                    if (completeSources.Count > 0)
+                    {
+                        await SaveMatchesAsync(db, request.TargetShop, completeSources.ToArray(), writes, catalogueAsOf);
+                    }
+                    job.Processed += batch.Count;
                     job.UpdatedAt = DateTime.UtcNow;
                     await db.SaveChangesAsync();
+                    await transaction.CommitAsync();
                 }
 
                 job.Status = "completed";
@@ -280,6 +266,7 @@ namespace PriceCompareCore.Services
             }
             catch (Exception ex)
             {
+                await db.Entry(job).ReloadAsync();
                 job.Status = "failed";
                 job.ErrorMessage = ex.Message;
                 job.UpdatedAt = DateTime.UtcNow;
@@ -290,50 +277,47 @@ namespace PriceCompareCore.Services
 
             // Matches may have been written even if the job failed part-way, so refresh either way.
             await CrossShopMatchFlags.RefreshAllAsync(db, _logger);
+            if (job.Processed > 0) await CatalogueSavingsRefresh.RequestAsync(db, _logger);
         }
 
-        private static bool HasFreshMatch(Dictionary<Guid, ProductMatch> latestBySource, Product source)
+        private static Task SaveMatchesAsync(AppDbContext db, int targetShop, Guid[] sourceIds,
+            IReadOnlyCollection<ProductMatch> matches, DateTime now)
         {
-            return latestBySource.TryGetValue(source.ProductId, out var match)
-                && match.Score >= SameProductScore
-                && match.UpdatedAt >= source.LastSeenAt;
-        }
-
-        private static async Task ApplyCandidatesAsync(AppDbContext db, Product source, IReadOnlyList<ProductMatchCandidate> candidates)
-        {
-            // Load existing matches for this source in one query, then upsert in-memory
-            var targetIds = candidates.Select(c => c.Target.ProductId).ToList();
-            var existingMatches = await db.ProductMatches
-                .Where(m => m.SourceProductId == source.ProductId && targetIds.Contains(m.TargetProductId))
-                .ToListAsync();
-            var byTarget = existingMatches.ToDictionary(m => m.TargetProductId);
-
-            foreach (var c in candidates)
+            var data = JsonSerializer.Serialize(matches.Select(match => new
             {
-                if (byTarget.TryGetValue(c.Target.ProductId, out var existing))
-                {
-                    existing.Score = c.Score;
-                    existing.Method = c.Method;
-                    existing.MatchType = c.MatchType;
-                    existing.UpdatedAt = DateTime.UtcNow;
-                }
-                else
-                {
-                    db.ProductMatches.Add(new ProductMatch
-                    {
-                        Id = Guid.NewGuid(),
-                        SourceProductId = source.ProductId,
-                        TargetProductId = c.Target.ProductId,
-                        SourceShopType = source.ShopType ?? 0,
-                        TargetShopType = c.Target.ShopType ?? 0,
-                        Score = c.Score,
-                        Method = c.Method,
-                        MatchType = c.MatchType,
-                        CreatedAt = DateTime.UtcNow,
-                        UpdatedAt = DateTime.UtcNow
-                    });
-                }
-            }
+                match.Id, match.SourceProductId, match.TargetProductId, match.SourceShopType, match.Score, match.MatchType
+            }));
+            var method = ProductMatchingService.RulesMethod;
+            // Legacy comparable rows may contain unmarked manual edits. Only retire rows owned by this matcher.
+            return db.Database.ExecuteSqlInterpolatedAsync($"""
+                WITH candidates AS (
+                    SELECT * FROM jsonb_to_recordset(CAST({data} AS jsonb)) AS candidate(
+                        "Id" uuid, "SourceProductId" uuid, "TargetProductId" uuid, "SourceShopType" integer,
+                        "Score" numeric, "MatchType" text)
+                ), upserted AS (
+                    INSERT INTO productmatch (id, sourceproductid, targetproductid, sourceshoptype, targetshoptype,
+                                              score, matchtype, method, isconfirmed, createdat, updatedat)
+                    SELECT "Id", "SourceProductId", "TargetProductId", "SourceShopType", {targetShop},
+                           "Score", "MatchType", {method}, false, {now}, {now}
+                    FROM candidates
+                    ORDER BY "SourceProductId", "TargetProductId"
+                    ON CONFLICT (sourceproductid, targetproductid) DO UPDATE
+                    SET score = EXCLUDED.score, matchtype = EXCLUDED.matchtype, method = EXCLUDED.method,
+                        updatedat = EXCLUDED.updatedat
+                    WHERE NOT COALESCE(productmatch.isconfirmed, false)
+                        AND productmatch.method IS DISTINCT FROM 'manual'
+                        AND (productmatch.matchtype IS DISTINCT FROM 'comparable' OR productmatch.method = {method})
+                        AND productmatch.updatedat <= EXCLUDED.updatedat
+                    RETURNING id
+                )
+                DELETE FROM productmatch AS prior
+                WHERE prior.sourceproductid = ANY({sourceIds}) AND prior.targetshoptype = {targetShop}
+                    AND prior.method = {method} AND NOT COALESCE(prior.isconfirmed, false)
+                    AND prior.updatedat <= {now}
+                    AND NOT EXISTS (
+                        SELECT 1 FROM candidates
+                        WHERE "SourceProductId" = prior.sourceproductid AND "TargetProductId" = prior.targetproductid);
+                """);
         }
 
         public async Task<MatchJobListResponse> SearchAsync(MatchJobQueryRequest request)

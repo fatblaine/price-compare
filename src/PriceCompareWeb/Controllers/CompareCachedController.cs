@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using PriceCompareCore.Services;
 using PriceCompareData.Common;
 using PriceCompareData.Data;
 using PriceCompareData.DTOs;
@@ -64,36 +65,18 @@ namespace PriceCompareWeb.Controllers
                 .Take(20)
                 .ToListAsync();
 
+            var ranked = await LoadRankedMatchesAsync(sourceList.Select(source => source.ProductId).ToArray(), topN);
             var results = new List<object>();
 
             foreach (var s in sourceList)
             {
                 var sourceShopType = s.ShopType ?? sourceShop;
                 var sourcePrice = await GetLatestPriceCachedAsync(s.Name, sourceShopType);
-                var matches = await _dbContext.ProductMatches
-                    .AsNoTracking()
-                    .Where(m => m.SourceProductId == s.ProductId)
-                    .OrderByDescending(m => m.Score)
-                    .ThenByDescending(m => m.UpdatedAt)
-                    .Take(topN)
-                    .ToListAsync();
-                var reversed = false;
-
-                if (matches.Count == 0)
-                {
-                    matches = await _dbContext.ProductMatches
-                        .AsNoTracking()
-                        .Where(m => m.TargetProductId == s.ProductId)
-                        .OrderByDescending(m => m.Score)
-                        .ThenByDescending(m => m.UpdatedAt)
-                        .Take(topN)
-                        .ToListAsync();
-                    reversed = true;
-                }
+                ranked.TryGetValue(s.ProductId, out var matches);
 
                 var targets = new List<object>();
 
-                foreach (var m in matches)
+                foreach (var (m, reversed) in matches ?? [])
                 {
                     var targetId = reversed ? m.SourceProductId : m.TargetProductId;
                     var t = await _dbContext.Products.AsNoTracking()
@@ -160,28 +143,8 @@ namespace PriceCompareWeb.Controllers
             if (topN < 1) topN = 1;
             if (topN > 20) topN = 20;
 
-            var matches = await _dbContext.ProductMatches
-                .AsNoTracking()
-                .Where(m => m.SourceProductId == sourceProductId)
-                .OrderByDescending(m => m.Score)
-                .ThenByDescending(m => m.UpdatedAt)
-                .Take(topN)
-                .ToListAsync();
-            var reversed = false;
-
-            if (matches.Count == 0)
-            {
-                matches = await _dbContext.ProductMatches
-                    .AsNoTracking()
-                    .Where(m => m.TargetProductId == sourceProductId)
-                    .OrderByDescending(m => m.Score)
-                    .ThenByDescending(m => m.UpdatedAt)
-                    .Take(topN)
-                    .ToListAsync();
-                reversed = true;
-            }
-
-            if (matches.Count == 0)
+            var ranked = await LoadRankedMatchesAsync([sourceProductId], topN);
+            if (!ranked.TryGetValue(sourceProductId, out var matches))
             {
                 return Ok(new ProductMatchListResult
                 {
@@ -193,7 +156,7 @@ namespace PriceCompareWeb.Controllers
 
             // Batch-fetch all target products in one query
             var targetIds = matches
-                .Select(m => reversed ? m.SourceProductId : m.TargetProductId)
+                .Select(candidate => candidate.Reversed ? candidate.Match.SourceProductId : candidate.Match.TargetProductId)
                 .ToList();
 
             var productMap = await _dbContext.Products
@@ -235,7 +198,7 @@ namespace PriceCompareWeb.Controllers
 
             var results = new List<ProductMatchCandidate>();
 
-            foreach (var m in matches)
+            foreach (var (m, reversed) in matches)
             {
                 var targetId = reversed ? m.SourceProductId : m.TargetProductId;
                 if (!productMap.TryGetValue(targetId, out var target))
@@ -268,9 +231,7 @@ namespace PriceCompareWeb.Controllers
         /// Read-only compare (cached), batched. Returns the best same_product candidate per source
         /// product — one request and a fixed four queries for a whole page of product cards,
         /// instead of one request (and up to four queries) per product.
-        /// Selection matches by-product exactly: forward matches first, reverse only when a product
-        /// has no forward match at all, ordered by score then updatedAt, then the first
-        /// same_product candidate that has a price.
+        /// Uses the same candidate ordering as the single-product lookup.
         /// </summary>
         [HttpPost("by-products")]
         public async Task<IActionResult> CompareCachedByProducts([FromBody] BatchCompareRequest request)
@@ -293,7 +254,8 @@ namespace PriceCompareWeb.Controllers
             var topN = NormaliseTopN(request!.TopN);
             if (request.ForBasket)
             {
-                return Ok(new { results = await LoadBasketPricesAsync(sourceIds, topN) });
+                var reader = new BasketPriceReader(_dbContext);
+                return Ok(new { results = await reader.LoadAsync(sourceIds, topN, _timeProvider.GetUtcNow().UtcDateTime) });
             }
 
             var candidatesBySource = await LoadCandidatesAsync(sourceIds, topN);
@@ -318,7 +280,7 @@ namespace PriceCompareWeb.Controllers
 
         /// <summary>
         /// Loads precomputed match candidates for several source products using a fixed number of
-        /// queries: forward matches, reverse matches (only for sources with no forward match),
+        /// queries: forward matches, eligible reverse matches,
         /// target products, and latest prices.
         /// </summary>
         private async Task<Dictionary<Guid, List<ProductMatchCandidate>>> LoadCandidatesAsync(
@@ -379,21 +341,20 @@ namespace PriceCompareWeb.Controllers
         }
 
         private async Task<Dictionary<Guid, List<(ProductMatch Match, bool Reversed)>>> LoadRankedMatchesAsync(
-            IReadOnlyCollection<Guid> sourceIds, int topN, bool forBasket = false)
+            IReadOnlyCollection<Guid> sourceIds, int topN)
         {
             var query = _dbContext.ProductMatches.AsNoTracking();
-            if (forBasket)
-            {
-                query = query.Where(m => m.MatchType == MatchTypeSameProduct);
-            }
 
             var forward = await query.Where(m => sourceIds.Contains(m.SourceProductId)).ToListAsync();
-            var ranked = forward.GroupBy(m => m.SourceProductId).ToDictionary(
+            var forwardBySource = forward.ToLookup(m => m.SourceProductId);
+            var ranked = forwardBySource.ToDictionary(
                 group => group.Key,
                 group => OrderAndTake(group, topN).Select(m => (Match: m, Reversed: false)).ToList());
 
-            // Basket candidates can be unusable after checking specification or price freshness.
-            var reverseIds = forBasket ? sourceIds : sourceIds.Where(id => !ranked.ContainsKey(id)).ToList();
+            // New alternatives alone must not hide a previously available reverse same-product match.
+            var reverseIds = sourceIds.Where(id => forwardBySource[id].All(match =>
+                match.MatchType == "comparable" && (match.Method == ProductMatchingService.RulesMethod || match.IsConfirmed)))
+                .ToList();
             if (reverseIds.Count > 0)
             {
                 var reverse = await query.Where(m => reverseIds.Contains(m.TargetProductId)).ToListAsync();
@@ -401,11 +362,18 @@ namespace PriceCompareWeb.Controllers
                 {
                     if (!ranked.TryGetValue(group.Key, out var matches))
                     {
-                        matches = new List<(ProductMatch Match, bool Reversed)>();
-                        ranked.Add(group.Key, matches);
+                        ranked.Add(group.Key, OrderAndTake(group, topN).Select(match => (match, true)).ToList());
+                        continue;
                     }
 
-                    matches.AddRange(OrderAndTake(group, topN).Select(m => (m, true)));
+                    var eligible = group.Where(match => match.MatchType == MatchTypeSameProduct);
+                    matches.AddRange(OrderAndTake(eligible, topN).Select(match => (match, true)));
+                    ranked[group.Key] = matches.OrderByDescending(candidate => candidate.Match.MatchType == MatchTypeSameProduct)
+                        .ThenByDescending(candidate => candidate.Match.Score)
+                        .ThenByDescending(candidate => candidate.Match.UpdatedAt)
+                        .DistinctBy(candidate => candidate.Reversed ? candidate.Match.SourceProductId : candidate.Match.TargetProductId)
+                        .Take(topN)
+                        .ToList();
                 }
             }
 

@@ -82,8 +82,14 @@ Parameters:
       - "true"
       - "false"
 
+  CatalogueSavingsEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
 Conditions:
   ApiWarmupOn: !Equals [ !Ref ApiWarmupEnabled, "true" ]
+  CatalogueSavingsOn: !Equals [ !Ref CatalogueSavingsEnabled, "true" ]
 
 Resources:
   AppHttpApi:
@@ -365,6 +371,7 @@ Resources:
           AdminEmails: !Ref AdminEmails
           Scraping__EnableQuartz: "false"
           Cache__Environment: !Ref Environment
+          CatalogueSavings__Enabled: !Ref CatalogueSavingsEnabled
 
   # BTS-154: invoke the API Lambda directly (not through API Gateway) with a synthetic
   # HTTP API v2 event for GET /api/Products?page=1&pageSize=20 — the same request, and the same
@@ -561,6 +568,30 @@ Resources:
         RoleArn: !GetAtt CatalogueFetchScheduleRole.Arn
         RetryPolicy:
           MaximumRetryAttempts: 0
+
+  CatalogueSavingsJob:
+    Type: AWS::Serverless::Function
+    Condition: CatalogueSavingsOn
+    Properties:
+      FunctionName: !Sub "price-catalogue-savings-${Environment}"
+      Handler: PriceCompareWeb::PriceCompareWeb.LambdaEntryPoint::FunctionHandlerAsync
+      CodeUri: ./src/PriceCompareWeb/
+      PackageType: Zip
+      Timeout: 900
+      Environment:
+        Variables:
+          TARGET_JOB: CATALOGUE_SAVINGS
+          ConnectionStrings__DefaultConnection: !Ref DbConnectionString
+          DOTNET_SYSTEM_NET_DISABLEIPV6: "1"
+      Events:
+        CheckForCommittedChanges:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: "rate(15 minutes)"
+            FlexibleTimeWindow:
+              Mode: "OFF"
+            RetryPolicy:
+              MaximumRetryAttempts: 0
 
 Outputs:
   FrontendBucketName:

@@ -20,6 +20,7 @@ export interface CompareProduct {
 	price?: number | null;
 	pricePerUnit?: number | null;
 	matchType?: string | null;
+	catalogueRegion?: string | null;
 }
 
 export interface CompareMatches {

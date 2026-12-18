@@ -2,6 +2,16 @@ import axios from "axios";
 
 const API_BASE = process.env.REACT_APP_API_BASE?.trim() || ""; // e.g. https://lhpjjzns6f.execute-api.ap-southeast-2.amazonaws.com
 
+export interface RankedSavings {
+	otherProductId: string;
+	otherName: string;
+	otherShopType: number;
+	otherPriceCents: number;
+	differenceCents: number;
+	ownCatalogueRegion?: string | null;
+	otherCatalogueRegion?: string | null;
+}
+
 export interface ProductRow {
 	productId: string;
 	name: string;
@@ -13,6 +23,7 @@ export interface ProductRow {
 	imageUrl?: string | null;
 	// Combined size string for display, e.g. "500 g" or "2 L"
 	size?: string | null;
+	rankedSavings?: RankedSavings | null;
 }
 
 export interface FetchProductsParams {
@@ -20,15 +31,19 @@ export interface FetchProductsParams {
 	pageSize: number;
 	name?: string;
 	shopType?: number;
+	rankingVersion?: string;
 }
 
 export interface FetchProductsResult {
 	total: number;
 	items: ProductRow[];
+	page: number;
+	rankingVersion?: string;
+	rankingValidUntilUtc?: string | null;
 }
 
 export const FIRST_PRODUCTS_PAGE = { page: 1, pageSize: 20 };
-const PREFETCH_KEY = "price-peer:catalogue-first-page:v1";
+const PREFETCH_KEY = "price-peer:catalogue-first-page:v2";
 const PREFETCH_TTL_MS = 60_000;
 
 export function readPrefetchedProducts(): FetchProductsResult | undefined {
@@ -37,7 +52,8 @@ export function readPrefetchedProducts(): FetchProductsResult | undefined {
 		if (!stored) return;
 		const { cachedAt, result } = JSON.parse(stored);
 		const age = Date.now() - cachedAt;
-		if (age >= 0 && age < PREFETCH_TTL_MS && Array.isArray(result?.items) && result.items.length > 0 && Number.isFinite(result.total)) {
+		const validRanking = !result?.rankingValidUntilUtc || Date.parse(result.rankingValidUntilUtc) > Date.now();
+		if (validRanking && age >= 0 && age < PREFETCH_TTL_MS && Array.isArray(result?.items) && result.items.length > 0 && Number.isFinite(result.total)) {
 			return result;
 		}
 	} catch {
@@ -91,7 +107,11 @@ export async function fetchProducts(
 	});
 	const total: number = data.count ?? data.Count ?? 0;
 
-	return { total, items };
+	return {
+		total, items, page: data.page ?? data.Page ?? params.page,
+		rankingVersion: data.rankingVersion,
+		rankingValidUntilUtc: data.rankingValidUntilUtc,
+	};
 }
 
 // ── Data freshness (BTS-160 / BTS-161) ──────────────────────────────────────

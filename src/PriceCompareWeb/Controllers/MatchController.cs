@@ -126,7 +126,6 @@ namespace PriceCompareWeb.Controllers
                 // Force same_product: score=1.000, method=manual.
                 match.MatchType = "same_product";
                 match.Score = 1.000m;
-                match.Method = "manual";
             }
             else
             {
@@ -143,9 +142,10 @@ namespace PriceCompareWeb.Controllers
 
                 match.MatchType = "comparable";
                 match.Score = request.Score.Value;
-                // Do not change method for comparable unless you want to.
             }
 
+            match.Method = "manual";
+            match.IsConfirmed = true;
             match.UpdatedAt = DateTime.UtcNow;
 
             await _db.SaveChangesAsync();
@@ -154,6 +154,7 @@ namespace PriceCompareWeb.Controllers
             // counts as sold by both shops (product-list ordering).
             await CrossShopMatchFlags.RefreshProductsAsync(
                 _db, new[] { match.SourceProductId, match.TargetProductId }, _logger);
+            await CatalogueSavingsRefresh.RequestAsync(_db, _logger);
 
             return Ok(new { success = true });
         }
@@ -168,9 +169,10 @@ namespace PriceCompareWeb.Controllers
                 return BadRequest("Request body is required.");
             }
 
-            if (request.SourceShop == request.TargetShop)
+            if (request.SourceShop is not (ShopType.COLES or ShopType.WOOLWORTHS) ||
+                request.TargetShop is not (ShopType.COLES or ShopType.WOOLWORTHS) || request.SourceShop == request.TargetShop)
             {
-                return BadRequest("SourceShop and TargetShop must be different.");
+                return BadRequest("SourceShop and TargetShop must be different Coles or Woolworths shops.");
             }
 
             var jobId = await _matchJobService.StartAsync(request);

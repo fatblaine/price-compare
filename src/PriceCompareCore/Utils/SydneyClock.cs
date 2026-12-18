@@ -14,6 +14,9 @@ namespace PriceCompareCore.Utils
 
         public static DateOnly Today() => ToSydneyDate(DateTime.UtcNow);
 
+        public static DateTime StartOfDayUtc(DateOnly date) =>
+            TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(TimeOnly.MinValue), TimeZone);
+
         public static DateOnly ToSydneyDate(DateTime utc)
         {
             var asUtc = utc.Kind == DateTimeKind.Utc ? utc : DateTime.SpecifyKind(utc, DateTimeKind.Utc);

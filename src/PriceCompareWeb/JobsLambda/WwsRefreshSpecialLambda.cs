@@ -44,7 +44,7 @@ namespace PriceCompareWeb.JobsLambda
 
             // 4. Dependency injection
             var mapper = new CategoryMappingService(db, mapperLogger);
-            var ingestion = new IngestionService(db, mapper);
+            var ingestion = new IngestionService(db, mapper, loggerFactory.CreateLogger<IngestionService>());
             var export = new ScrapeExportService(
                 Options.Create(new ScrapeExportOptions { Enabled = false }),
                 exportLogger);

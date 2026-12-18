@@ -22,6 +22,9 @@ namespace PriceCompareCore.Services.Catalogue
         /// catalogue is not out yet (early Monday runs); true throws (Tuesday's last chance).
         /// </summary>
         Task<CatalogueFetchResult> RunAsync(int shopType, bool failIfNotPublished, CancellationToken ct = default);
+
+        /// <summary>Fetches the currently active weekly catalogue into the same catalogue tables.</summary>
+        Task<CatalogueFetchResult> RunCurrentAsync(int shopType, CancellationToken ct = default);
     }
 
     /// <summary>Runs a generated SQL script as one command.</summary>
@@ -106,7 +109,13 @@ namespace PriceCompareCore.Services.Catalogue
             _delay = delay;
         }
 
-        public async Task<CatalogueFetchResult> RunAsync(int shopType, bool failIfNotPublished, CancellationToken ct = default)
+        public Task<CatalogueFetchResult> RunAsync(int shopType, bool failIfNotPublished, CancellationToken ct = default) =>
+            FetchAsync(shopType, current: false, failIfNotPublished, ct);
+
+        public Task<CatalogueFetchResult> RunCurrentAsync(int shopType, CancellationToken ct = default) =>
+            FetchAsync(shopType, current: true, failIfNotPublished: false, ct);
+
+        private async Task<CatalogueFetchResult> FetchAsync(int shopType, bool current, bool failIfNotPublished, CancellationToken ct)
         {
             if (!_options.Enabled)
             {
@@ -120,10 +129,13 @@ namespace PriceCompareCore.Services.Catalogue
 
             var today = _today();
             var sales = await _client.GetSalesAsync(shopType, retailer, ct);
-            var next = SaleFinderParser.PickNextSale(sales, today, retailer.SaleNameContains);
-            if (next is null)
+            var sale = current
+                ? SaleFinderParser.PickCurrentSale(sales, today, retailer.SaleNameContains)
+                : SaleFinderParser.PickNextSale(sales, today, retailer.SaleNameContains);
+            if (sale is null)
             {
-                var message = $"No catalogue starting after {today:yyyy-MM-dd} named like '{retailer.SaleNameContains}' "
+                var window = current ? $"valid on {today:yyyy-MM-dd}" : $"starting after {today:yyyy-MM-dd}";
+                var message = $"No catalogue {window} named like '{retailer.SaleNameContains}' "
                               + $"(retailer {retailer.RetailerId}, store {retailer.StoreId}; {sales.Count} sales listed).";
                 if (failIfNotPublished)
                 {
@@ -134,11 +146,15 @@ namespace PriceCompareCore.Services.Catalogue
                 return new CatalogueFetchResult { ShopType = shopType, Skipped = true, Message = message };
             }
 
-            var list = await _client.GetItemListAsync(next.SaleId, retailer, ct);
+            var list = await _client.GetItemListAsync(sale.SaleId, retailer, ct);
+            if (current && (list.StartDate > today || list.EndDate < today))
+            {
+                throw new InvalidOperationException($"Catalogue sale {sale.SaleId} item dates do not cover {today:yyyy-MM-dd} in Sydney.");
+            }
             var items = SaleFinderParser.ParseItems(list.ContentHtml, out var listSkus);
             if (items.Count == 0)
             {
-                throw new InvalidOperationException($"Catalogue sale {next.SaleId} ({next.SaleName}) parsed 0 items; the SaleFinder format has probably changed.");
+                throw new InvalidOperationException($"Catalogue sale {sale.SaleId} ({sale.SaleName}) parsed 0 items; the SaleFinder format has probably changed.");
             }
 
             var withSkus = new List<CatalogueItemWithSkus>(items.Count);
@@ -183,33 +199,41 @@ namespace PriceCompareCore.Services.Catalogue
             if (detailFailures > items.Count * _options.MaxDetailFailureRatio)
             {
                 throw new InvalidOperationException(
-                    $"Catalogue sale {next.SaleId}: {detailFailures}/{items.Count} item-detail requests failed.");
+                    $"Catalogue sale {sale.SaleId}: {detailFailures}/{items.Count} item-detail requests failed.");
             }
 
-            if (items.Count - itemsWithSku > items.Count * _options.MaxItemsWithoutSkuRatio)
+            if (current && itemsWithSku == 0)
+            {
+                throw new InvalidOperationException($"Catalogue sale {sale.SaleId}: no items have a product code to import.");
+            }
+
+            if (!current && items.Count - itemsWithSku > items.Count * _options.MaxItemsWithoutSkuRatio)
             {
                 throw new InvalidOperationException(
-                    $"Catalogue sale {next.SaleId}: {items.Count - itemsWithSku}/{items.Count} items have no product codes; the item-detail format has probably changed.");
+                    $"Catalogue sale {sale.SaleId}: {items.Count - itemsWithSku}/{items.Count} items have no product codes; the item-detail format has probably changed.");
             }
 
             var region = string.IsNullOrWhiteSpace(list.AreaName) ? retailer.StoreId : list.AreaName;
-            var sql = CatalogueSqlWriter.Build(shopType, next.SaleId, region, list.StartDate, list.EndDate, DateTime.UtcNow, withSkus);
+            var rows = current ? withSkus.Where(item => item.Skus.Count > 0).ToList() : withSkus;
+            var sql = CatalogueSqlWriter.Build(shopType, sale.SaleId, region, list.StartDate, list.EndDate,
+                DateTime.UtcNow, rows, replaceWholeSale: !current);
 
             string? exportPath = null;
             if (string.Equals(_options.Mode, "Export", StringComparison.OrdinalIgnoreCase))
             {
-                exportPath = await WriteExportAsync(shopType, next.SaleId, sql, ct);
+                exportPath = await WriteExportAsync(shopType, sale.SaleId, sql, ct);
             }
 
             await _executor.ExecuteAsync(sql, ct);
 
             var skuCount = withSkus.Sum(i => i.Skus.Count);
-            var (skusMatched, itemsMatched) = await CountMatchesAsync(shopType, next.SaleId, ct);
+            var (skusMatched, itemsMatched) = await CountMatchesAsync(shopType, sale.SaleId,
+                current ? rows.Select(row => row.Item.ItemId).ToArray() : null, ct);
             var result = new CatalogueFetchResult
             {
                 ShopType = shopType,
-                SaleId = next.SaleId,
-                SaleName = next.SaleName,
+                SaleId = sale.SaleId,
+                SaleName = sale.SaleName,
                 Region = region,
                 ValidFrom = list.StartDate,
                 ValidTo = list.EndDate,
@@ -219,19 +243,27 @@ namespace PriceCompareCore.Services.Catalogue
                 SkusMatched = skusMatched,
                 ItemsMatched = itemsMatched,
                 DetailFailures = detailFailures,
+                Message = current && itemsWithSku < items.Count
+                    ? $"Imported {itemsWithSku} of {items.Count} catalogue items. Items without product codes were omitted."
+                    : null,
                 ExportPath = exportPath,
             };
 
             _logger.LogInformation(
                 "Catalogue shop {ShopType} sale {SaleId} ({Region}, {ValidFrom}..{ValidTo}): items={Items} withSku={WithSku} skus={Skus} skusMatched={SkusMatched} itemsMatched={ItemsMatched} detailFailures={Failures}",
-                shopType, next.SaleId, region, list.StartDate, list.EndDate, result.Items, itemsWithSku, skuCount, skusMatched, itemsMatched, detailFailures);
+                shopType, sale.SaleId, region, list.StartDate, list.EndDate, result.Items, itemsWithSku, skuCount, skusMatched, itemsMatched, detailFailures);
             return result;
         }
 
-        private async Task<(int SkusMatched, int ItemsMatched)> CountMatchesAsync(int shopType, int saleId, CancellationToken ct)
+        private async Task<(int SkusMatched, int ItemsMatched)> CountMatchesAsync(int shopType, int saleId,
+            string[]? itemIds, CancellationToken ct)
         {
             var matched = _db.CatalogueSpecialSkus.AsNoTracking()
                 .Where(k => k.ShopType == shopType && k.SaleId == saleId && k.ProductId != null);
+            if (itemIds is not null)
+            {
+                matched = matched.Where(k => itemIds.Contains(k.ItemId));
+            }
             var skus = await matched.CountAsync(ct);
             var items = await matched.Select(k => k.ItemId).Distinct().CountAsync(ct);
             return (skus, items);

@@ -64,9 +64,11 @@ if (-not (Test-Path $ExportsDir)) {
 }
 
 # ── 收集 SQL 文件 ───────────────────────────────────────────────────────────
-$sqlFiles = Get-ChildItem -Path $ExportsDir -Recurse -Filter "import.sql" |
-    Where-Object { -not $Filter -or $_.DirectoryName -match [regex]::Escape($Filter) } |
-    Sort-Object FullName
+$sqlFiles = @(
+    Get-ChildItem -Path $ExportsDir -Recurse -Filter "import.sql" |
+        Where-Object { -not $Filter -or $_.DirectoryName -match [regex]::Escape($Filter) } |
+        Sort-Object FullName
+)
 
 if ($sqlFiles.Count -eq 0) {
     Write-Host "没有找到匹配的 import.sql 文件。ExportsDir=$ExportsDir  Filter='$Filter'" -ForegroundColor Yellow
@@ -128,6 +130,21 @@ Write-Host ""
 Write-Host "══════════════════════════════════════════════" -ForegroundColor Cyan
 Write-Host "  汇总：成功 $success  失败 $failed  共 $total" -ForegroundColor Cyan
 Write-Host "══════════════════════════════════════════════" -ForegroundColor Cyan
+
+if ($success -gt 0) {
+    $savingsRefresh = @'
+DO $$ BEGIN
+  IF to_regclass('catalogue_savings_refresh') IS NOT NULL THEN
+    INSERT INTO catalogue_savings_refresh (id, version) VALUES (1, 1)
+    ON CONFLICT (id) DO UPDATE SET version = catalogue_savings_refresh.version + 1;
+  END IF;
+END $$;
+'@
+    psql $ConnectionString -q --set ON_ERROR_STOP=1 -c $savingsRefresh
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "数据导入已经提交，未能发出差价榜刷新请求。"
+    }
+}
 
 if ($failed -gt 0) {
     Write-Host ""

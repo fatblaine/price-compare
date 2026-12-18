@@ -29,27 +29,7 @@ namespace PriceCompareCore.Services
 
             try
             {
-                // Fix: MAX(LastSeenAt) raw timestamp — join on ShopType only, then range-filter.
-                // The old DATE(lastseenat) on both sides of the JOIN made IX_Products_ShopType_LastSeenAt
-                // unusable, causing a full table scan on every request (root cause of Disk IO exhaustion).
-                // With p.LastSeenAt >= maxAt.Date the indexed column stays on the left of >=,
-                // so PostgreSQL does an index range scan per shop type instead.
-                var latestPerShop = _db.Products
-                    .AsNoTracking()
-                    .Where(p => p.ShopType.HasValue)
-                    .GroupBy(p => p.ShopType)
-                    .Select(g => new { ShopType = g.Key, MaxAt = g.Max(p => p.LastSeenAt) });
-
-                var query = _db.Products
-                    .AsNoTracking()
-                    .Join(
-                        latestPerShop,
-                        p => p.ShopType,
-                        l => l.ShopType,
-                        (p, l) => new { Product = p, MaxAt = l.MaxAt }
-                    )
-                    .Where(x => x.Product.LastSeenAt >= x.MaxAt.Date)
-                    .Select(x => x.Product);
+                var query = CurrentProductCatalogue.Query(_db);
 
                 if (!string.IsNullOrWhiteSpace(name))
                     query = query.Where(p => p.Name != null && EF.Functions.ILike(p.Name, $"%{name}%"));
