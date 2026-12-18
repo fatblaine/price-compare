@@ -59,6 +59,11 @@ EventBridge Scheduler ──► FavoritePriceTrackingJob Lambda ──► SMTP d
 
 ---
 
+## Development workflow
+
+- Use `dev` for routine changes and promote releases from `dev` to `main` through a pull request.
+- Create a temporary branch only when work needs isolation. Use a ticket or a product description in its name, such as `bts-172-savings-ranking`. Branch names must omit AI tools, models, and agents.
+
 ## Prerequisites
 
 - .NET SDK 10.0.x

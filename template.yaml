@@ -587,6 +587,7 @@ Resources:
         CheckForCommittedChanges:
           Type: ScheduleV2
           Properties:
+            Name: !Sub "price-compare-${Environment}-catalogue-savings"
             ScheduleExpression: "rate(15 minutes)"
             FlexibleTimeWindow:
               Mode: "OFF"
