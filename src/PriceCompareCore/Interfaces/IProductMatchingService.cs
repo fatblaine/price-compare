@@ -1,14 +1,12 @@
-using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using PriceCompareData.DTOs;
+using PriceCompareData.Entities.Compare;
 
 namespace PriceCompareCore.Interfaces
 {
-    // Provides candidate matching for a single source product.
     public interface IProductMatchingService
     {
-        Task<IReadOnlyList<ProductMatchCandidate>> MatchCandidatesAsync(Guid sourceProductId, int topN);
+        Task<IReadOnlyList<ProductMatchCandidate>> MatchCandidatesAsync(Product source, int targetShop, int topN);
     }
 }
