@@ -22,14 +22,19 @@ namespace PriceCompareTests
         {
             public List<SaleFinderSale> Sales { get; } = new();
             public string ListHtml { get; set; } = string.Empty;
+            public (DateOnly Start, DateOnly End)? ListDates { get; set; }
             public Dictionary<string, IReadOnlyList<string>> Skus { get; } = new();
             public HashSet<string> FailingItems { get; } = new();
 
             public Task<IReadOnlyList<SaleFinderSale>> GetSalesAsync(int shopType, CatalogueRetailerOptions retailer, CancellationToken ct) =>
                 Task.FromResult<IReadOnlyList<SaleFinderSale>>(Sales);
 
-            public Task<SaleFinderItemList> GetItemListAsync(int saleId, CatalogueRetailerOptions retailer, CancellationToken ct) =>
-                Task.FromResult(new SaleFinderItemList("NSW Specialty", "Weekly Catalogue NSW", new DateOnly(2026, 11, 18), new DateOnly(2026, 11, 24), ListHtml));
+            public Task<SaleFinderItemList> GetItemListAsync(int saleId, CatalogueRetailerOptions retailer, CancellationToken ct)
+            {
+                var sale = Sales.Single(candidate => candidate.SaleId == saleId);
+                var dates = ListDates ?? (sale.StartDate, sale.EndDate);
+                return Task.FromResult(new SaleFinderItemList("NSW Specialty", sale.SaleName, dates.Item1, dates.Item2, ListHtml));
+            }
 
             public Task<IReadOnlyList<string>> GetItemSkusAsync(string itemId, CatalogueRetailerOptions retailer, CancellationToken ct)
             {
@@ -108,6 +113,79 @@ namespace PriceCompareTests
 
             var act = () => service.RunAsync(1, failIfNotPublished: true);
             await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*No catalogue starting after*");
+        }
+
+        [Fact]
+        public async Task CurrentWeeklyCatalogueIsImportedWhileUpcomingEditionIsAlreadyPublished()
+        {
+            var (service, client, executor) = Create();
+            client.Sales.Add(new SaleFinderSale(68944, "Health & Beauty Catalogue NSW", Monday.ToDateTime(TimeOnly.MinValue),
+                Monday, Monday.AddDays(7)));
+            client.ListHtml = ItemHtml("1", "Cocobella Coconut Water 1 Litre", "2.75", "724514");
+
+            var result = await service.RunCurrentAsync(1);
+
+            result.SaleId.Should().Be(68850);
+            result.ValidTo.Should().Be(Monday.AddDays(1));
+            result.ItemsWithSku.Should().Be(1);
+            var sql = executor.Scripts.Single();
+            sql.Should().Contain("(1, 68850, '1', '724514')");
+            sql.Should().NotContain("UPDATE product SET").And.NotContain("INSERT INTO pricehistory");
+        }
+
+        [Fact]
+        public async Task CurrentFetchSkipsWhenOnlyAnUpcomingEditionIsAvailable()
+        {
+            var (service, client, executor) = Create();
+            client.Sales.RemoveAll(sale => sale.SaleId == 68850);
+
+            var result = await service.RunCurrentAsync(1);
+
+            result.Skipped.Should().BeTrue();
+            executor.Scripts.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task CurrentFetchImportsOnlyCodedItemsAndPreservesOtherStoredItems()
+        {
+            var (service, client, executor) = Create();
+            client.ListHtml = ItemHtml("1", "Coded item", "2.75", "724514")
+                + ItemHtml("2", "Uncoded special", "3.00")
+                + ItemHtml("3", "Uncoded range", "4.00");
+
+            var result = await service.RunCurrentAsync(1);
+
+            result.Items.Should().Be(3);
+            result.ItemsWithSku.Should().Be(1);
+            result.Message.Should().Contain("Imported 1 of 3");
+            var sql = executor.Scripts.Single();
+            sql.Should().NotContain("Uncoded special").And.NotContain("Uncoded range");
+            sql.Should().NotContain("DELETE FROM catalogue_special WHERE shoptype");
+            sql.Should().Contain("DELETE FROM catalogue_special_sku WHERE shoptype = 1 AND saleid = 68850 AND itemid IN ('1');");
+        }
+
+        [Fact]
+        public async Task CurrentFetchWithoutAnyProductCodeFailsBeforeWriting()
+        {
+            var (service, client, executor) = Create();
+            client.ListHtml = ItemHtml("1", "Uncoded special", "3.00");
+
+            var act = () => service.RunCurrentAsync(1);
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no items have a product code*");
+            executor.Scripts.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task CurrentFetchRefusesItemListWithExpiredDates()
+        {
+            var (service, client, executor) = Create();
+            client.ListDates = (Monday.AddDays(-7), Monday.AddDays(-1));
+            client.ListHtml = ItemHtml("1", "Cocobella Coconut Water 1 Litre", "2.75", "724514");
+
+            var act = () => service.RunCurrentAsync(1);
+
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*item dates do not cover*");
+            executor.Scripts.Should().BeEmpty();
         }
 
         [Fact]

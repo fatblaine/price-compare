@@ -64,9 +64,11 @@ if (-not (Test-Path $ExportsDir)) {
 }
 
 # ── 收集 SQL 文件 ───────────────────────────────────────────────────────────
-$sqlFiles = Get-ChildItem -Path $ExportsDir -Recurse -Filter "import.sql" |
-    Where-Object { -not $Filter -or $_.DirectoryName -match [regex]::Escape($Filter) } |
-    Sort-Object FullName
+$sqlFiles = @(
+    Get-ChildItem -Path $ExportsDir -Recurse -Filter "import.sql" |
+        Where-Object { -not $Filter -or $_.DirectoryName -match [regex]::Escape($Filter) } |
+        Sort-Object FullName
+)
 
 if ($sqlFiles.Count -eq 0) {
     Write-Host "没有找到匹配的 import.sql 文件。ExportsDir=$ExportsDir  Filter='$Filter'" -ForegroundColor Yellow

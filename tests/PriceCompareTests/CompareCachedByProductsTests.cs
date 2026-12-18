@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using PriceCompareCore.Services;
 using PriceCompareData.Common;
 using PriceCompareData.Data;
 using PriceCompareData.DTOs;
@@ -17,7 +18,7 @@ namespace PriceCompareTests
     /// <summary>
     /// BTS-153: POST /api/compare-cached/by-products must pick exactly what the product cards used
     /// to pick from GET /api/compare-cached/by-product — the first same_product candidate with a
-    /// price, forward matches first, reverse only when there is no forward match at all.
+    /// price, with the same direction and ranking rules in both endpoints.
     /// </summary>
     public class CompareCachedByProductsTests
     {
@@ -56,7 +57,8 @@ namespace PriceCompareTests
             return product;
         }
 
-        private static void AddMatch(AppDbContext db, Product source, Product target, decimal score, string matchType)
+        private static void AddMatch(AppDbContext db, Product source, Product target, decimal score, string matchType,
+            string method = "exact", bool confirmed = false)
         {
             db.ProductMatches.Add(new ProductMatch
             {
@@ -66,7 +68,8 @@ namespace PriceCompareTests
                 SourceShopType = source.ShopType ?? 0,
                 TargetShopType = target.ShopType ?? 0,
                 Score = score,
-                Method = "exact",
+                Method = method,
+                IsConfirmed = confirmed,
                 MatchType = matchType,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -244,6 +247,27 @@ namespace PriceCompareTests
             var results = await PostAsync(db, source.ProductId);
 
             Assert.Null(results[source.ProductId.ToString()]);
+        }
+
+        [Theory]
+        [InlineData(ProductMatchingService.RulesMethod, false)]
+        [InlineData("manual", true)]
+        public async Task NewAlternativesDoNotHideAnExistingReverseSameProduct(string method, bool confirmed)
+        {
+            using var db = CreateDb();
+            var source = AddProduct(db, "Rice 1kg", 0, 5m);
+            var alternative = AddProduct(db, "Rice 1kg alternative", 1, 4.8m);
+            var same = AddProduct(db, "Rice 1kg same", 1, 4.5m);
+            AddMatch(db, source, alternative, 0.80m, "comparable", method, confirmed);
+            AddMatch(db, same, source, 0.95m, "same_product");
+            await db.SaveChangesAsync();
+
+            var batch = await PostAsync(db, source.ProductId);
+            Assert.Equal(same.ProductId, batch[source.ProductId.ToString()]!.Target.ProductId);
+
+            var single = await new CompareCachedController(db).CompareCachedByProduct(source.ProductId);
+            var list = Assert.IsType<ProductMatchListResult>(Assert.IsType<OkObjectResult>(single).Value);
+            Assert.Equal(new[] { same.ProductId, alternative.ProductId }, list.Matches.Select(match => match.Target.ProductId));
         }
 
         [Fact]

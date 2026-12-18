@@ -266,7 +266,7 @@ namespace PriceCompareCore.Services
             return normalized.Length == 0 ? null : normalized;
         }
 
-        private static (decimal? value, string? unit, bool unknown) StandardizeSize(decimal? sizeValue, string? sizeUnit)
+        internal static (decimal? value, string? unit, bool unknown) StandardizeSize(decimal? sizeValue, string? sizeUnit)
         {
             if (!sizeValue.HasValue || sizeValue.Value <= 0m || string.IsNullOrWhiteSpace(sizeUnit))
             {

@@ -25,7 +25,8 @@ namespace PriceCompareCore.Services.Catalogue
             DateOnly validFrom,
             DateOnly validTo,
             DateTime scrapedAtUtc,
-            IReadOnlyList<CatalogueItemWithSkus> items)
+            IReadOnlyList<CatalogueItemWithSkus> items,
+            bool replaceWholeSale = true)
         {
             if (shopType is not (0 or 1))
             {
@@ -36,7 +37,7 @@ namespace PriceCompareCore.Services.Catalogue
             var shop = SqlLiteral.Int(shopType);
             var sale = SqlLiteral.Int(saleId);
 
-            sb.AppendLine($"-- BTS-163 next-week catalogue: shoptype {shop}, sale {sale}, {items.Count} items, valid {validFrom:yyyy-MM-dd}..{validTo:yyyy-MM-dd}");
+            sb.AppendLine($"-- Weekly catalogue: shoptype {shop}, sale {sale}, {items.Count} items, valid {validFrom:yyyy-MM-dd}..{validTo:yyyy-MM-dd}");
             sb.AppendLine("BEGIN;");
             sb.AppendLine();
 
@@ -74,14 +75,21 @@ namespace PriceCompareCore.Services.Catalogue
                 sb.AppendLine();
             }
 
-            // Items dropped from the catalogue since an earlier run of the same sale.
             var itemIds = items.Select(i => SqlLiteral.Text(i.Item.ItemId)).ToList();
-            sb.Append("DELETE FROM catalogue_special WHERE shoptype = ").Append(shop).Append(" AND saleid = ").Append(sale);
-            sb.AppendLine(itemIds.Count == 0 ? ";" : $" AND itemid NOT IN ({string.Join(", ", itemIds)});");
-            sb.AppendLine();
+            if (replaceWholeSale)
+            {
+                // A complete refresh can remove items dropped from the same edition.
+                sb.Append("DELETE FROM catalogue_special WHERE shoptype = ").Append(shop).Append(" AND saleid = ").Append(sale);
+                sb.AppendLine(itemIds.Count == 0 ? ";" : $" AND itemid NOT IN ({string.Join(", ", itemIds)});");
+                sb.AppendLine();
+            }
 
-            // (b) SKUs: rebuilt for the whole sale, the retailer can change an item's list between runs.
-            sb.Append("DELETE FROM catalogue_special_sku WHERE shoptype = ").Append(shop).Append(" AND saleid = ").Append(sale).AppendLine(";");
+            // (b) Refresh the SKU links only for the rows covered by this import.
+            if (replaceWholeSale || itemIds.Count > 0)
+            {
+                sb.Append("DELETE FROM catalogue_special_sku WHERE shoptype = ").Append(shop).Append(" AND saleid = ").Append(sale);
+                sb.AppendLine(replaceWholeSale ? ";" : $" AND itemid IN ({string.Join(", ", itemIds)});");
+            }
             var skuRows = items
                 .SelectMany(i => i.Skus.Select(s => (i.Item.ItemId, Sku: s)))
                 .Where(r => !string.IsNullOrWhiteSpace(r.Sku))
@@ -104,6 +112,9 @@ namespace PriceCompareCore.Services.Catalogue
             sb.AppendLine();
 
             // (c) matching. Several products can share a code (historical duplicates): take the most recently seen.
+            var itemScope = replaceWholeSale ? string.Empty : itemIds.Count > 0
+                ? $" AND k.itemid IN ({string.Join(", ", itemIds)})"
+                : " AND FALSE";
             if (shopType == 1)
             {
                 sb.AppendLine("-- Woolworths: sku = product.stockcode");
@@ -115,7 +126,7 @@ namespace PriceCompareCore.Services.Catalogue
                 sb.AppendLine("    WHERE shoptype = 1 AND stockcode IS NOT NULL");
                 sb.AppendLine("    ORDER BY stockcode, lastseenat DESC");
                 sb.AppendLine(") p");
-                sb.Append("WHERE k.shoptype = 1 AND k.saleid = ").Append(sale).AppendLine(" AND k.sku = p.stockcode;");
+                sb.Append("WHERE k.shoptype = 1 AND k.saleid = ").Append(sale).Append(" AND k.sku = p.stockcode").Append(itemScope).AppendLine(";");
             }
             else
             {
@@ -128,18 +139,21 @@ namespace PriceCompareCore.Services.Catalogue
                 sb.AppendLine("    WHERE shoptype = 0 AND sourceid IS NOT NULL");
                 sb.AppendLine("    ORDER BY sourceid, lastseenat DESC");
                 sb.AppendLine(") p");
-                sb.Append("WHERE k.shoptype = 0 AND k.saleid = ").Append(sale).AppendLine(" AND k.sku = p.sourceid;");
+                sb.Append("WHERE k.shoptype = 0 AND k.saleid = ").Append(sale).Append(" AND k.sku = p.sourceid").Append(itemScope).AppendLine(";");
             }
 
             sb.AppendLine();
 
-            // (d) retention
-            var cutoff = SqlLiteral.Date(validTo.AddDays(-RetentionDays));
-            sb.AppendLine("DELETE FROM catalogue_special_sku k USING catalogue_special c");
-            sb.AppendLine("WHERE c.shoptype = k.shoptype AND c.saleid = k.saleid AND c.itemid = k.itemid");
-            sb.Append("  AND c.validto < ").Append(cutoff).AppendLine(";");
-            sb.Append("DELETE FROM catalogue_special WHERE validto < ").Append(cutoff).AppendLine(";");
-            sb.AppendLine();
+            if (replaceWholeSale)
+            {
+                // Complete refreshes also apply the existing retention policy.
+                var cutoff = SqlLiteral.Date(validTo.AddDays(-RetentionDays));
+                sb.AppendLine("DELETE FROM catalogue_special_sku k USING catalogue_special c");
+                sb.AppendLine("WHERE c.shoptype = k.shoptype AND c.saleid = k.saleid AND c.itemid = k.itemid");
+                sb.Append("  AND c.validto < ").Append(cutoff).AppendLine(";");
+                sb.Append("DELETE FROM catalogue_special WHERE validto < ").Append(cutoff).AppendLine(";");
+                sb.AppendLine();
+            }
             sb.AppendLine("COMMIT;");
             return sb.ToString();
         }

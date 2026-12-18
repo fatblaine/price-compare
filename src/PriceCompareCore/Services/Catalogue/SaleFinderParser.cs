@@ -92,6 +92,15 @@ namespace PriceCompareCore.Services.Catalogue
                 .FirstOrDefault();
         }
 
+        /// <summary>Finds the weekly catalogue whose advertised dates include today in Sydney.</summary>
+        public static SaleFinderSale? PickCurrentSale(IEnumerable<SaleFinderSale> sales, DateOnly today, string nameContains) =>
+            sales.Where(sale => sale.StartDate <= today && sale.EndDate >= today)
+                .Where(sale => string.IsNullOrWhiteSpace(nameContains) ||
+                    sale.SaleName.Contains(nameContains, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(sale => sale.StartDate)
+                .ThenByDescending(sale => sale.SaleId)
+                .FirstOrDefault();
+
         /// <summary>Parses the JSON inside the productlist/view JSONP.</summary>
         public static SaleFinderItemList ParseItemList(string json)
         {
