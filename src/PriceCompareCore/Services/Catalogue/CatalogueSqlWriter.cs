@@ -154,6 +154,7 @@ namespace PriceCompareCore.Services.Catalogue
                 sb.Append("DELETE FROM catalogue_special WHERE validto < ").Append(cutoff).AppendLine(";");
                 sb.AppendLine();
             }
+            sb.AppendLine(CatalogueSavingsRefresh.RequestSql);
             sb.AppendLine("COMMIT;");
             return sb.ToString();
         }

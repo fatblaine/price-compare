@@ -13,7 +13,9 @@ using PriceCompareCore.Exceptions;
 using PriceCompareData.Common;
 using PriceCompareData.Data;
 using PriceCompareData.DTOs;
+using PriceCompareData.Entities.Catalogue;
 using PriceCompareWeb.Controllers.Models;
+using PriceCompareWeb.Services;
 
 namespace PriceCompareWeb.Controllers
 {
@@ -26,6 +28,7 @@ namespace PriceCompareWeb.Controllers
         private readonly AppDbContext _db;
         private readonly PriceCompareCore.Services.IProductDescriptionSearchService _descriptionSearchService;
         private readonly IDistributedCache _cache;
+        private readonly CatalogueSavingsReader? _savings;
 
         // BTS-154: products change once a week (scrape import), so a 60-minute TTL mostly meant
         // users paying for the rebuild. The cache key carries a data version (see
@@ -55,13 +58,15 @@ namespace PriceCompareWeb.Controllers
             ILogger<ProductsController> logger,
             AppDbContext db,
             PriceCompareCore.Services.IProductDescriptionSearchService descriptionSearchService,
-            IDistributedCache cache)
+            IDistributedCache cache,
+            CatalogueSavingsReader? savings = null)
         {
             _productService = productService;
             _logger = logger;
             _db = db;
             _descriptionSearchService = descriptionSearchService;
             _cache = cache;
+            _savings = savings;
         }
 
         /// <summary>
@@ -70,21 +75,38 @@ namespace PriceCompareWeb.Controllers
         [HttpGet]
         public async Task<IActionResult> GetProducts([FromQuery] int page = 1, [FromQuery] int pageSize = 20,
             [FromQuery] string? name = null, [FromQuery] int? shopType = null, [FromQuery] int? categoryId = null,
-            [FromQuery] bool includePrice = true)
+            [FromQuery] bool includePrice = true, [FromQuery] string? rankingVersion = null,
+            CancellationToken ct = default)
         {
             if (page < 1) page = 1;
             if (pageSize < 1) pageSize = 20;
             if (pageSize > 200) pageSize = 200;
 
+            var canRank = includePrice && string.IsNullOrWhiteSpace(name) && shopType is null && categoryId is null;
+            var snapshot = canRank && _savings is not null ? await _savings.GetActiveAsync(ct) : null;
+            var activeVersion = snapshot?.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none";
+            if (canRank && rankingVersion is not null && rankingVersion != activeVersion)
+                page = 1;
+
+            return await GetProductsPageAsync(page, pageSize, name, shopType, categoryId, includePrice, snapshot, ct);
+        }
+
+        private async Task<IActionResult> GetProductsPageAsync(int page, int pageSize, string? name, int? shopType,
+            int? categoryId, bool includePrice, CatalogueSavingsSnapshot? snapshot, CancellationToken ct)
+        {
+            var activeVersion = snapshot?.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none";
             // Products change once per week (scrape day). Cache the full shaped response
             // (including latest prices) for 5 minutes to avoid repeated heavy DB queries.
             var dataVersion = await GetDataVersionAsync();
-            var cacheKey = $"products:v{dataVersion}:p{page}:ps{pageSize}:n{name ?? ""}:st{shopType?.ToString() ?? ""}:cat{categoryId?.ToString() ?? ""}:ip{(includePrice ? 1 : 0)}";
+            var cacheKey = $"products:v{dataVersion}:ranking:{activeVersion}:p{page}:ps{pageSize}:n{name ?? ""}:st{shopType?.ToString() ?? ""}:cat{categoryId?.ToString() ?? ""}:ip{(includePrice ? 1 : 0)}";
             try
             {
                 var cachedJson = await _cache.GetStringAsync(cacheKey);
                 if (cachedJson != null)
                 {
+                    if (snapshot is not null && !_savings!.IsValid(snapshot))
+                        return await GetProductsPageAsync(1, pageSize, name, shopType, categoryId, includePrice, null, ct);
+
                     _logger.LogInformation("GetProducts cache hit key={Key}", cacheKey);
                     return Content(cachedJson, "application/json");
                 }
@@ -97,16 +119,29 @@ namespace PriceCompareWeb.Controllers
             try
             {
                 _logger.LogInformation("GetProducts start page={Page} pageSize={PageSize} includePrice={IncludePrice}", page, pageSize, includePrice);
-                var (total, items) = await _productService.GetProductsAsync(page, pageSize, name, shopType, categoryId);
+                int total;
+                System.Collections.Generic.List<SavingsPageRow> items;
+                if (snapshot is not null)
+                {
+                    total = snapshot.Total;
+                    items = await _savings!.ReadPageAsync(snapshot, page, pageSize, ct);
+                }
+                else
+                {
+                    var ordinary = await _productService.GetProductsAsync(page, pageSize, name, shopType, categoryId);
+                    total = ordinary.Total;
+                    items = ordinary.Items.Select(product => new SavingsPageRow(product, null)).ToList();
+                }
                 _logger.LogInformation("GetProducts items={Count}", items.Count);
 
-                var names = items
+                var regularProducts = items.Where(item => item.Entry?.OwnPriceCents is null).Select(item => item.Product).ToArray();
+                var names = regularProducts
                     .Where(p => !string.IsNullOrEmpty(p.Name))
                     .Select(p => p.Name!)
                     .Distinct()
                     .ToList();
 
-                var shopTypes = items
+                var shopTypes = regularProducts
                     .Where(p => p.ShopType.HasValue)
                     .Select(p => p.ShopType!.Value)
                     .Distinct()
@@ -117,7 +152,8 @@ namespace PriceCompareWeb.Controllers
                 {
                     try
                     {
-                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        cts.CancelAfter(TimeSpan.FromSeconds(5));
                         var latestPrices = await _db.PriceHistory
                             .AsNoTracking()
                             .Where(ph => ph.Name != null
@@ -156,31 +192,40 @@ namespace PriceCompareWeb.Controllers
                     }
                 }
 
-                var shaped = items.Select(p => new
+                var shaped = items.Select(item =>
                 {
-                    productId = p.ProductId,
-                    name = p.Name,
-                    shopType = p.ShopType,
-                    sizeValue = p.SizeValue,
-                    sizeUnit = p.SizeUnit,
-                    brand = p.Brand,
-                    imageUrl = p.ImageUrl,
-                    price = (p.Name != null && p.ShopType.HasValue
-                        && priceMap.TryGetValue((p.Name, p.ShopType.Value), out var info)
-                        ? info.Price
-                        : null),
-                    promoText = (p.Name != null && p.ShopType.HasValue
-                        && priceMap.TryGetValue((p.Name, p.ShopType.Value), out var promo)
-                        ? promo.PromoText
-                        : null)
+                    var p = item.Product;
+                    var entry = item.Entry;
+                    var info = p.ShopType.HasValue ? priceMap.GetValueOrDefault((p.Name, p.ShopType.Value)) : default;
+                    var ranked = entry?.OwnPriceCents is int own && entry.OtherPriceCents is int other
+                        ? new
+                        {
+                            otherProductId = entry.OtherProductId, otherName = entry.OtherProductName,
+                            otherShopType = entry.OtherShopType, otherPriceCents = other, differenceCents = other - own,
+                            ownCatalogueRegion = entry.OwnCatalogueRegion, otherCatalogueRegion = entry.OtherCatalogueRegion
+                        }
+                        : null;
+                    return new
+                    {
+                        productId = p.ProductId, name = p.Name, shopType = p.ShopType,
+                        sizeValue = p.SizeValue, sizeUnit = p.SizeUnit, brand = p.Brand, imageUrl = p.ImageUrl,
+                        price = ranked is null ? info.Price : entry!.OwnPriceCents / 100m,
+                        promoText = ranked is null ? info.PromoText : null,
+                        rankedSavings = ranked
+                    };
                 }).ToList();
+
+                if (snapshot is not null && !_savings!.IsValid(snapshot))
+                    return await GetProductsPageAsync(1, pageSize, name, shopType, categoryId, includePrice, null, ct);
 
                 var responsePayload = new
                 {
                     Page = page,
                     PageSize = pageSize,
                     Count = total,
-                    Products = shaped
+                    Products = shaped,
+                    rankingVersion = activeVersion,
+                    rankingValidUntilUtc = snapshot?.ValidUntilUtc
                 };
                 var responseJson = JsonSerializer.Serialize(responsePayload);
 
@@ -190,7 +235,9 @@ namespace PriceCompareWeb.Controllers
                 {
                     try
                     {
-                        await _cache.SetStringAsync(cacheKey, responseJson, _productsCacheOptions);
+                        var expiration = snapshot is null ? _productsCacheOptions :
+                            new DistributedCacheEntryOptions { AbsoluteExpiration = new DateTimeOffset(snapshot.ValidUntilUtc) };
+                        await _cache.SetStringAsync(cacheKey, responseJson, expiration, ct);
                     }
                     catch (Exception cacheEx)
                     {
@@ -204,7 +251,12 @@ namespace PriceCompareWeb.Controllers
 
                 return Content(responseJson, "application/json");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (snapshot is not null && ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Could not read savings snapshot {Id}; showing the ordinary catalogue.", snapshot.Id);
+                return await GetProductsPageAsync(1, pageSize, name, shopType, categoryId, includePrice, null, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogError(ex, "Failed to get products");
                 return StatusCode(500, "Failed to get products");

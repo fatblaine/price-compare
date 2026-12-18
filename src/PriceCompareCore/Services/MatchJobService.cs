@@ -277,6 +277,7 @@ namespace PriceCompareCore.Services
 
             // Matches may have been written even if the job failed part-way, so refresh either way.
             await CrossShopMatchFlags.RefreshAllAsync(db, _logger);
+            if (job.Processed > 0) await CatalogueSavingsRefresh.RequestAsync(db, _logger);
         }
 
         private static Task SaveMatchesAsync(AppDbContext db, int targetShop, Guid[] sourceIds,

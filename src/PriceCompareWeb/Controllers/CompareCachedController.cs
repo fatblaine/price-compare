@@ -254,7 +254,8 @@ namespace PriceCompareWeb.Controllers
             var topN = NormaliseTopN(request!.TopN);
             if (request.ForBasket)
             {
-                return Ok(new { results = await LoadBasketPricesAsync(sourceIds, topN) });
+                var reader = new BasketPriceReader(_dbContext);
+                return Ok(new { results = await reader.LoadAsync(sourceIds, topN, _timeProvider.GetUtcNow().UtcDateTime) });
             }
 
             var candidatesBySource = await LoadCandidatesAsync(sourceIds, topN);
@@ -340,13 +341,9 @@ namespace PriceCompareWeb.Controllers
         }
 
         private async Task<Dictionary<Guid, List<(ProductMatch Match, bool Reversed)>>> LoadRankedMatchesAsync(
-            IReadOnlyCollection<Guid> sourceIds, int topN, bool forBasket = false)
+            IReadOnlyCollection<Guid> sourceIds, int topN)
         {
             var query = _dbContext.ProductMatches.AsNoTracking();
-            if (forBasket)
-            {
-                query = query.Where(m => m.MatchType == MatchTypeSameProduct);
-            }
 
             var forward = await query.Where(m => sourceIds.Contains(m.SourceProductId)).ToListAsync();
             var forwardBySource = forward.ToLookup(m => m.SourceProductId);
@@ -355,7 +352,7 @@ namespace PriceCompareWeb.Controllers
                 group => OrderAndTake(group, topN).Select(m => (Match: m, Reversed: false)).ToList());
 
             // New alternatives alone must not hide a previously available reverse same-product match.
-            var reverseIds = forBasket ? sourceIds : sourceIds.Where(id => forwardBySource[id].All(match =>
+            var reverseIds = sourceIds.Where(id => forwardBySource[id].All(match =>
                 match.MatchType == "comparable" && (match.Method == ProductMatchingService.RulesMethod || match.IsConfirmed)))
                 .ToList();
             if (reverseIds.Count > 0)
@@ -369,17 +366,14 @@ namespace PriceCompareWeb.Controllers
                         continue;
                     }
 
-                    var eligible = forBasket ? group : group.Where(match => match.MatchType == MatchTypeSameProduct);
+                    var eligible = group.Where(match => match.MatchType == MatchTypeSameProduct);
                     matches.AddRange(OrderAndTake(eligible, topN).Select(match => (match, true)));
-                    if (!forBasket)
-                    {
-                        ranked[group.Key] = matches.OrderByDescending(candidate => candidate.Match.MatchType == MatchTypeSameProduct)
-                            .ThenByDescending(candidate => candidate.Match.Score)
-                            .ThenByDescending(candidate => candidate.Match.UpdatedAt)
-                            .DistinctBy(candidate => candidate.Reversed ? candidate.Match.SourceProductId : candidate.Match.TargetProductId)
-                            .Take(topN)
-                            .ToList();
-                    }
+                    ranked[group.Key] = matches.OrderByDescending(candidate => candidate.Match.MatchType == MatchTypeSameProduct)
+                        .ThenByDescending(candidate => candidate.Match.Score)
+                        .ThenByDescending(candidate => candidate.Match.UpdatedAt)
+                        .DistinctBy(candidate => candidate.Reversed ? candidate.Match.SourceProductId : candidate.Match.TargetProductId)
+                        .Take(topN)
+                        .ToList();
                 }
             }
 

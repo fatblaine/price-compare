@@ -154,6 +154,7 @@ namespace PriceCompareWeb.Controllers
             // counts as sold by both shops (product-list ordering).
             await CrossShopMatchFlags.RefreshProductsAsync(
                 _db, new[] { match.SourceProductId, match.TargetProductId }, _logger);
+            await CatalogueSavingsRefresh.RequestAsync(_db, _logger);
 
             return Ok(new { success = true });
         }

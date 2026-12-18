@@ -66,6 +66,19 @@ function formatPrice(price?: number) {
 	return `$${price.toFixed(2)}`;
 }
 
+function rankedTarget(row: ProductRow): CompareProduct | undefined {
+	const ranked = row.rankedSavings;
+	if (!ranked) return;
+	return {
+		productId: ranked.otherProductId,
+		name: ranked.otherName,
+		shopType: ranked.otherShopType,
+		price: ranked.otherPriceCents / 100,
+		matchType: "same_product",
+		catalogueRegion: ranked.otherCatalogueRegion,
+	};
+}
+
 /** "Updated 21 Oct · 2 stores": green while fresh, amber once older than a week. */
 function FreshnessChip({ data }: { data: LastUpdated | null }) {
 	const label = formatUpdatedDate(data?.lastUpdatedAt);
@@ -175,6 +188,8 @@ export default function ProductsPage() {
 		pageSize: FIRST_PRODUCTS_PAGE.pageSize,
 	});
 	const [refreshTick, setRefreshTick] = useState(0);
+	const rankingVersion = React.useRef<string | undefined>(undefined);
+	const [rankingExpiry, setRankingExpiry] = useState<string | null>(null);
 	const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
 	const [favoriteBusyIds, setFavoriteBusyIds] = useState<string[]>([]);
 	const [compareDataMap, setCompareDataMap] = useState<Record<string, CompareProduct | null>>({});
@@ -193,6 +208,7 @@ export default function ProductsPage() {
 	const [compareSourceProduct, setCompareSourceProduct] = useState<
 		CompareProduct | undefined
 	>(undefined);
+	const [compareTarget, setCompareTarget] = useState<CompareProduct>();
 
 	// AI search dialog state
 	const [aiSearchOpen, setAiSearchOpen] = useState(false);
@@ -224,12 +240,14 @@ export default function ProductsPage() {
 		shopTypeValue?: number | string | null,
 		row?: ProductRow,
 	) => {
+		if (row?.rankedSavings && rankingExpiry && Date.parse(rankingExpiry) <= Date.now()) return;
 		if (!name) {
 			alert("No product name available for comparison.");
 			return;
 		}
 		setCompareKeyword(name);
 		setCompareSourceProductId(productId);
+		setCompareTarget(row && rankedTarget(row));
 		const source = Number(shopTypeValue ?? NaN);
 		setCompareSourceShop(
 			Number.isFinite(source) ? (source as number) : undefined,
@@ -247,6 +265,7 @@ export default function ProductsPage() {
 				sizeUnit: row.sizeUnit ?? null,
 				size: row.size ?? null,
 				price,
+				catalogueRegion: row.rankedSavings?.ownCatalogueRegion,
 				pricePerUnit:
 					price != null && sizeValue != null && sizeValue > 0
 						? price / sizeValue
@@ -341,13 +360,22 @@ export default function ProductsPage() {
 						? (shopTypeNumber as number)
 						: undefined,
 				};
+				const defaultBrowse = !params.name?.trim() && params.shopType === undefined;
+				if (!defaultBrowse) rankingVersion.current = undefined;
 				const canUsePrefetch = refreshTick === 0 && page === FIRST_PRODUCTS_PAGE.page &&
-					pageSize === FIRST_PRODUCTS_PAGE.pageSize && !params.name && params.shopType === undefined;
+					pageSize === FIRST_PRODUCTS_PAGE.pageSize && defaultBrowse && !rankingVersion.current;
 				const prefetched = canUsePrefetch ? readPrefetchedProducts() : undefined;
-				const { items, total } = prefetched ?? await fetchProducts(params);
+				const result = prefetched ?? await fetchProducts({
+					...params, rankingVersion: defaultBrowse ? rankingVersion.current : undefined,
+				});
 				if (!active) return;
-				setRows(items);
-				setRowCount(total);
+				rankingVersion.current = defaultBrowse ? result.rankingVersion : undefined;
+				setRankingExpiry(result.rankingValidUntilUtc ?? null);
+				if (result.page !== page) {
+					setPaginationModel((current) => ({ ...current, page: result.page - 1 }));
+				}
+				setRows(result.items);
+				setRowCount(result.total);
 			} catch (e) {
 				if (active) console.error(e);
 			} finally {
@@ -363,6 +391,17 @@ export default function ProductsPage() {
 		paginationModel.pageSize,
 		refreshTick,
 	]);
+
+	useEffect(() => {
+		if (!rankingExpiry) return;
+		const timer = window.setTimeout(() => {
+			setCompareOpen(false);
+			setRows([]);
+			setPaginationModel((current) => current.page === 0 ? current : { ...current, page: 0 });
+			setRefreshTick((tick) => tick + 1);
+		}, Math.max(0, Date.parse(rankingExpiry) - Date.now()));
+		return () => window.clearTimeout(timer);
+	}, [rankingExpiry]);
 
 	useEffect(() => {
 		let active = true;
@@ -399,7 +438,8 @@ export default function ProductsPage() {
 		// BTS-153: one batch request for the whole page. Previously this fired one
 		// request per product (3 at a time), which also forced extra Lambda cold starts.
 		const loadBestMatches = async () => {
-			const ids = rows.map((row) => row.productId);
+			const ids = rows.filter((row) => !row.rankedSavings).map((row) => row.productId);
+			if (ids.length === 0) return;
 			try {
 				const best = await fetchBestMatchesByProducts(ids);
 				if (cancelled) return;
@@ -426,13 +466,13 @@ export default function ProductsPage() {
 			setUpcomingMap({});
 			return;
 		}
-		const matchesLoaded = rows.every((row) => row.productId in compareDataMap);
+		const matchesLoaded = rows.every((row) => row.rankedSavings || row.productId in compareDataMap);
 		if (!matchesLoaded) return;
 
 		let cancelled = false;
 		const ids = rows.map((row) => row.productId);
 		for (const row of rows) {
-			const targetId = compareDataMap[row.productId]?.productId;
+			const targetId = row.rankedSavings?.otherProductId ?? compareDataMap[row.productId]?.productId;
 			if (targetId) ids.push(targetId);
 		}
 		fetchUpcomingByProducts(ids)
@@ -461,13 +501,14 @@ export default function ProductsPage() {
 		const sizeText = formatSize(row);
 		const isFavorite = favoriteIds.has(row.productId);
 		const favoriteBusy = favoriteBusyIds.includes(row.productId);
-		const compareTarget = compareDataMap[row.productId];
+		const compared = rankedTarget(row) ?? compareDataMap[row.productId];
+		const catalogueRegion = row.rankedSavings?.ownCatalogueRegion ?? compared?.catalogueRegion;
 		// Same comparison as before; only the wording and colour changed (BTS-161).
 		let recommendation: Recommendation | null = null;
-		if (compareTarget && row.price != null && compareTarget.price != null) {
-			const diff = compareTarget.price - row.price;
-			const other = shopTypeName(compareTarget.shopType);
-			const otherShopType = compareTarget.shopType;
+		if (compared && row.price != null && compared.price != null) {
+			const diff = row.rankedSavings ? row.rankedSavings.differenceCents / 100 : compared.price - row.price;
+			const other = shopTypeName(compared.shopType);
+			const otherShopType = compared.shopType;
 			const amount = `$${Math.abs(diff).toFixed(2)}`;
 			if (Math.abs(diff) < 0.001) {
 				recommendation = { text: `Same price at ${other}`, save: false, kind: "same", amount, otherShopType };
@@ -487,9 +528,9 @@ export default function ProductsPage() {
 			herePrice: row.price,
 			hereShopType: Number(row.shopType),
 			hereNext: upcomingMap[row.productId],
-			otherPrice: compareTarget?.price ?? null,
-			otherShopType: compareTarget?.shopType ?? null,
-			otherNext: compareTarget?.productId ? upcomingMap[compareTarget.productId] : null,
+			otherPrice: compared?.price ?? null,
+			otherShopType: compared?.shopType ?? null,
+			otherNext: compared?.productId ? upcomingMap[compared.productId] : null,
 			shopName: shopTypeName,
 		});
 		const priceText = (
@@ -671,6 +712,11 @@ export default function ProductsPage() {
 						>
 							{row.promoText}
 						</Box>
+					)}
+					{catalogueRegion && (
+						<Typography component="span" sx={{ fontSize: 11, color: tokens.ink2 }}>
+							{catalogueRegion} catalogue price
+						</Typography>
 					)}
 					{/* Phones: the comparison line also carries the size, and is skipped when it has neither. */}
 					{(recommendation || sizeText || !isXs) && (
@@ -1109,6 +1155,7 @@ export default function ProductsPage() {
 						sourceShop={compareSourceShop}
 						sourceProductId={compareSourceProductId}
 						sourceProduct={compareSourceProduct}
+						preferredTarget={compareTarget}
 						lastUpdated={lastUpdated}
 						onClose={() => setCompareOpen(false)}
 					/>

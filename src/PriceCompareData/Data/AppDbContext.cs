@@ -35,6 +35,8 @@ namespace PriceCompareData.Data
             public DbSet<MatchJob> MatchJobs => Set<MatchJob>();
             public DbSet<CatalogueSpecial> CatalogueSpecials => Set<CatalogueSpecial>();
             public DbSet<CatalogueSpecialSku> CatalogueSpecialSkus => Set<CatalogueSpecialSku>();
+            public DbSet<CatalogueSavingsSnapshot> CatalogueSavingsSnapshots => Set<CatalogueSavingsSnapshot>();
+            public DbSet<CatalogueSavingsEntry> CatalogueSavingsEntries => Set<CatalogueSavingsEntry>();
 
 
 
@@ -42,6 +44,36 @@ namespace PriceCompareData.Data
             protected override void OnModelCreating(ModelBuilder modelBuilder)
             {
                   base.OnModelCreating(modelBuilder);
+
+                  modelBuilder.Entity<CatalogueSavingsSnapshot>(entity =>
+                  {
+                        entity.ToTable("catalogue_savings_snapshot");
+                        entity.HasKey(snapshot => snapshot.Id);
+                        entity.Property(snapshot => snapshot.Id).HasColumnName("id").UseIdentityAlwaysColumn();
+                        entity.Property(snapshot => snapshot.CreatedAt).HasColumnName("created_at");
+                        entity.Property(snapshot => snapshot.ValidUntilUtc).HasColumnName("valid_until_utc");
+                        entity.Property(snapshot => snapshot.RequestVersion).HasColumnName("request_version");
+                        entity.Property(snapshot => snapshot.Total).HasColumnName("total");
+                        entity.Property(snapshot => snapshot.RankedCount).HasColumnName("ranked_count");
+                  });
+                  modelBuilder.Entity<CatalogueSavingsEntry>(entity =>
+                  {
+                        entity.ToTable("catalogue_savings_entry");
+                        entity.HasKey(entry => new { entry.SnapshotId, entry.Position });
+                        entity.HasIndex(entry => new { entry.SnapshotId, entry.ProductId }).IsUnique();
+                        entity.HasOne<CatalogueSavingsSnapshot>().WithMany().HasForeignKey(entry => entry.SnapshotId)
+                              .OnDelete(DeleteBehavior.Cascade);
+                        entity.Property(entry => entry.SnapshotId).HasColumnName("snapshot_id");
+                        entity.Property(entry => entry.Position).HasColumnName("position");
+                        entity.Property(entry => entry.ProductId).HasColumnName("product_id");
+                        entity.Property(entry => entry.OtherProductId).HasColumnName("other_product_id");
+                        entity.Property(entry => entry.OtherProductName).HasColumnName("other_product_name");
+                        entity.Property(entry => entry.OtherShopType).HasColumnName("other_shop_type");
+                        entity.Property(entry => entry.OwnPriceCents).HasColumnName("own_price_cents");
+                        entity.Property(entry => entry.OtherPriceCents).HasColumnName("other_price_cents");
+                        entity.Property(entry => entry.OwnCatalogueRegion).HasColumnName("own_catalogue_region");
+                        entity.Property(entry => entry.OtherCatalogueRegion).HasColumnName("other_catalogue_region");
+                  });
 
                   // Composite index on ShopType and SourceId for quick lookups
                   modelBuilder.Entity<Product>()

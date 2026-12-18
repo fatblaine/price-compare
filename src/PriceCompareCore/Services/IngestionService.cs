@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using PriceCompareCore.Interfaces;
 using PriceCompareData.Common;
 using PriceCompareData.Data;
@@ -18,11 +20,13 @@ namespace PriceCompareCore.Services
     {
         private readonly AppDbContext _dbContext;
         private readonly ICategoryMappingService _mapper;
+        private readonly ILogger _logger;
 
-        public IngestionService(AppDbContext dbContext, ICategoryMappingService mapper)
+        public IngestionService(AppDbContext dbContext, ICategoryMappingService mapper, ILogger<IngestionService>? logger = null)
         {
             _dbContext = dbContext;
             _mapper = mapper;
+            _logger = logger ?? NullLogger<IngestionService>.Instance;
         }
 
         // Upsert products from Coles Specials
@@ -223,6 +227,7 @@ namespace PriceCompareCore.Services
             }
 
             await _dbContext.SaveChangesAsync();
+            await CatalogueSavingsRefresh.RequestAsync(_dbContext, _logger);
         }
 
         private static void ApplyStandardFields(Product product)

@@ -49,6 +49,7 @@ export interface CompareDialogProps {
 	sourceShop?: number;
 	sourceProductId?: string;
 	sourceProduct?: CompareProduct;
+	preferredTarget?: CompareProduct;
 	/** Per-shop refresh times from GET /api/Products/last-updated (BTS-161). */
 	lastUpdated?: LastUpdated | null;
 	onClose: () => void;
@@ -59,6 +60,7 @@ function useCompare(
 	sourceShop?: number,
 	sourceProductId?: string,
 	sourceProduct?: CompareProduct,
+	preferredTarget?: CompareProduct,
 ) {
 	const [loading, setLoading] = React.useState(false);
 	const [data, setData] = React.useState<CompareMatches | null>(null);
@@ -69,8 +71,9 @@ function useCompare(
 		async function run() {
 			if (sourceProductId) {
 				if (!sourceProduct) return;
-				setLoading(true);
+				setLoading(!preferredTarget);
 				setError(null);
+				if (preferredTarget) setData({ source: sourceProduct, targets: [preferredTarget] });
 				try {
 					const targets = await fetchCompareMatchesByProduct(sourceProductId);
 					const filteredTargets = targets.filter(
@@ -79,10 +82,14 @@ function useCompare(
 							t.shopType !== sourceProduct.shopType,
 					);
 					if (!cancelled) {
-						setData({ source: sourceProduct, targets: filteredTargets });
+						const matchingTarget = filteredTargets.find((target) => target.productId === preferredTarget?.productId);
+						const targets = preferredTarget
+							? [{ ...matchingTarget, ...preferredTarget }, ...filteredTargets.filter((target) => target !== matchingTarget)]
+							: filteredTargets;
+						setData({ source: sourceProduct, targets });
 					}
 				} catch (e: any) {
-					if (!cancelled) setError(e?.message ?? "Failed to load comparison");
+					if (!cancelled && !preferredTarget) setError(e?.message ?? "Failed to load comparison");
 				} finally {
 					if (!cancelled) setLoading(false);
 				}
@@ -105,7 +112,7 @@ function useCompare(
 		return () => {
 			cancelled = true;
 		};
-	}, [keyword, sourceShop, sourceProductId, sourceProduct]);
+	}, [keyword, sourceShop, sourceProductId, sourceProduct, preferredTarget]);
 
 	return { loading, data, error };
 }
@@ -213,7 +220,7 @@ function StorePriceCard({
 					>
 						{money(item.price)}
 					</Typography>
-					<PromoChip text={promo} />
+					<PromoChip text={item.catalogueRegion ? `${item.catalogueRegion} catalogue price` : promo} />
 					{nextWeek && (
 						<Typography
 							className="next-week-text"
@@ -238,7 +245,7 @@ function StorePriceCard({
 }
 
 export default function CompareDialog(props: CompareDialogProps) {
-	const { open, keyword, sourceShop, sourceProductId, sourceProduct, lastUpdated, onClose } =
+	const { open, keyword, sourceShop, sourceProductId, sourceProduct, preferredTarget, lastUpdated, onClose } =
 		props;
 	const theme = useTheme();
 	const isXs = useMediaQuery(theme.breakpoints.down("sm"));
@@ -247,16 +254,17 @@ export default function CompareDialog(props: CompareDialogProps) {
 		sourceShop,
 		sourceProductId,
 		sourceProduct,
+		preferredTarget,
 	);
 
 	const source = data?.source;
 	const targets = data?.targets ?? [];
 	const [selectedTargetId, setSelectedTargetId] = React.useState<string>("");
-	const selectedTarget: CompareProduct | undefined = React.useMemo(
-		() =>
-			targets.find((t) => `${t.productId}` === selectedTargetId) ?? targets[0],
-		[targets, selectedTargetId],
-	);
+	const selectedTarget = targets.find((target) => target.productId === selectedTargetId) ?? targets[0];
+	const sourceName = source?.name;
+	const sourceShopType = source?.shopType;
+	const targetName = selectedTarget?.name;
+	const targetShopType = selectedTarget?.shopType;
 
 	const [seriesLoading, setSeriesLoading] = React.useState(false);
 	const [series, setSeries] = React.useState<PairedSeriesPoint[]>([]);
@@ -277,15 +285,15 @@ export default function CompareDialog(props: CompareDialogProps) {
 	React.useEffect(() => {
 		let cancelled = false;
 		async function run() {
-			if (!source) {
+			if (sourceName === undefined || sourceShopType === undefined) {
 				setSeries([]);
 				setPromoText({});
 				return;
 			}
 			setSeriesLoading(true);
 			try {
-				if (!selectedTarget) {
-					const hist = await fetchMergedHistory(source.name, source.shopType);
+				if (targetName === undefined || targetShopType === undefined) {
+					const hist = await fetchMergedHistory(sourceName, sourceShopType);
 					const onlySource = hist.points.map((p) => ({
 						date: new Date(p.scrapedAt).toLocaleDateString(),
 						source: p.currentPrice,
@@ -297,8 +305,8 @@ export default function CompareDialog(props: CompareDialogProps) {
 					}
 				} else {
 					const s = await buildPairedSeries(
-						{ name: source.name, shopType: source.shopType },
-						{ name: selectedTarget.name, shopType: selectedTarget.shopType },
+						{ name: sourceName, shopType: sourceShopType },
+						{ name: targetName, shopType: targetShopType },
 					);
 					if (!cancelled) {
 						setSeries(s.series);
@@ -316,12 +324,7 @@ export default function CompareDialog(props: CompareDialogProps) {
 		return () => {
 			cancelled = true;
 		};
-	}, [
-		source?.name,
-		source?.shopType,
-		selectedTarget?.name,
-		selectedTarget?.shopType,
-	]);
+	}, [sourceName, sourceShopType, targetName, targetShopType]);
 
 	// BTS-163: next-week catalogue prices for the source and every matched product.
 	const [upcoming, setUpcoming] = React.useState<Record<string, UpcomingSpecial | null>>({});
@@ -549,8 +552,8 @@ export default function CompareDialog(props: CompareDialogProps) {
 									item={source}
 									cheapest={sourceCheapest}
 									muted={targetCheapest}
-									promo={promoText.source}
-									updated={updatedFor(source.shopType)}
+									promo={preferredTarget ? null : promoText.source}
+									updated={source.catalogueRegion ? null : updatedFor(source.shopType)}
 									nextWeek={ownNextWeek(source)}
 									note={targetCheapest ? `${money(saving)} more than ${shopTypeName(targetShop)}` : null}
 								/>
@@ -559,8 +562,8 @@ export default function CompareDialog(props: CompareDialogProps) {
 									item={selectedTarget}
 									cheapest={targetCheapest}
 									muted={sourceCheapest}
-									promo={promoText.target}
-									updated={updatedFor(targetShop)}
+									promo={preferredTarget?.productId === selectedTarget?.productId && preferredTarget ? null : promoText.target}
+									updated={selectedTarget?.catalogueRegion ? null : updatedFor(targetShop)}
 									nextWeek={ownNextWeek(selectedTarget)}
 									note={sourceCheapest ? `${money(saving)} more than ${shopTypeName(source.shopType)}` : null}
 								/>

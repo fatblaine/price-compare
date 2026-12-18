@@ -341,6 +341,9 @@ builder.Services.AddHttpClient(SaleFinderClient.HttpClientName, CatalogueFetchLa
 builder.Services.AddScoped<ISaleFinderClient, SaleFinderClient>();
 builder.Services.AddScoped<ICatalogueSqlExecutor, DbContextCatalogueSqlExecutor>();
 builder.Services.AddScoped<ICatalogueFetchService, CatalogueFetchService>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<CatalogueSavingsPublisher>();
+builder.Services.AddScoped<PriceCompareWeb.Services.CatalogueSavingsReader>();
 
 // Cognito auth — JWT validated against the User Pool's JWKS endpoint
 var cognitoRegion = builder.Configuration["Cognito:Region"]
@@ -488,10 +491,14 @@ namespace PriceCompareWeb
                 var job = new CatalogueFetchLambda();
                 await job.Handler();
             }
+            else if (string.Equals(target, "CATALOGUE_SAVINGS", StringComparison.OrdinalIgnoreCase))
+            {
+                await CatalogueSavingsLambda.RunAsync();
+            }
             else
             {
                 Console.WriteLine("No valid TARGET_JOB environment variable found.");
-                Console.WriteLine("Available: COLES_SPECIAL | WWS_SPECIAL | FAVORITE_TRACK | CATALOGUE_FETCH");
+                Console.WriteLine("Available: COLES_SPECIAL | WWS_SPECIAL | FAVORITE_TRACK | CATALOGUE_FETCH | CATALOGUE_SAVINGS");
             }
         }
     }

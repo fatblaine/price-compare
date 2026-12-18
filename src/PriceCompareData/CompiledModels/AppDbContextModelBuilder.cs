@@ -12,12 +12,14 @@ namespace PriceCompareData.CompiledModels
     public partial class AppDbContextModel
     {
         private AppDbContextModel()
-            : base(skipDetectChanges: false, modelId: new Guid("8505fea9-82a3-4e81-8b09-99f34e3e1808"), entityTypeCount: 15)
+            : base(skipDetectChanges: false, modelId: new Guid("513c6d3c-0eb4-4225-930a-d3166e018275"), entityTypeCount: 17)
         {
         }
 
         partial void Initialize()
         {
+            var catalogueSavingsEntry = CatalogueSavingsEntryEntityType.Create(this);
+            var catalogueSavingsSnapshot = CatalogueSavingsSnapshotEntityType.Create(this);
             var catalogueSpecial = CatalogueSpecialEntityType.Create(this);
             var catalogueSpecialSku = CatalogueSpecialSkuEntityType.Create(this);
             var category = CategoryEntityType.Create(this);
@@ -34,11 +36,14 @@ namespace PriceCompareData.CompiledModels
             var receiptItem = ReceiptItemEntityType.Create(this);
             var user = UserEntityType.Create(this);
 
+            CatalogueSavingsEntryEntityType.CreateForeignKey1(catalogueSavingsEntry, catalogueSavingsSnapshot);
             CategoryKeywordEntityType.CreateForeignKey1(categoryKeyword, category);
             ProductEntityType.CreateForeignKey1(product, category);
             FavoritePriceAlertEntityType.CreateForeignKey1(favoritePriceAlert, favoriteItem);
             ReceiptItemEntityType.CreateForeignKey1(receiptItem, receipt);
 
+            CatalogueSavingsEntryEntityType.CreateAnnotations(catalogueSavingsEntry);
+            CatalogueSavingsSnapshotEntityType.CreateAnnotations(catalogueSavingsSnapshot);
             CatalogueSpecialEntityType.CreateAnnotations(catalogueSpecial);
             CatalogueSpecialSkuEntityType.CreateAnnotations(catalogueSpecialSku);
             CategoryEntityType.CreateAnnotations(category);

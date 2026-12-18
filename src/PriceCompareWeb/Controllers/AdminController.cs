@@ -244,6 +244,16 @@ public class AdminController : ControllerBase
         };
     }
 
+    [HttpPost("catalogue/savings/refresh")]
+    public async Task<IActionResult> RefreshCatalogueSavings([FromServices] CatalogueSavingsPublisher publisher,
+        [FromServices] ILogger<AdminController> logger, [FromQuery] bool preview = false, CancellationToken ct = default)
+    {
+        if (preview) return Ok(await publisher.PreviewAsync(ct));
+
+        await CatalogueSavingsRefresh.RequestAsync(_db, logger, ct);
+        return Ok(await publisher.RefreshAsync(ct));
+    }
+
     /// <summary>BTS-163: latest stored catalogue per shop with item and match counts.</summary>
     [HttpGet("catalogue/status")]
     public async Task<IActionResult> GetCatalogueStatus(CancellationToken ct = default)

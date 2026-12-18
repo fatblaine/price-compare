@@ -250,6 +250,7 @@ namespace PriceCompareCore.Services
 
             // Reviews may promote matches to same_product even if the job failed part-way.
             await CrossShopMatchFlags.RefreshAllAsync(db, _logger);
+            if (job.Processed > 0) await CatalogueSavingsRefresh.RequestAsync(db, _logger);
         }
     }
 }
